@@ -1,0 +1,18 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">速递雷达</string>
+    <string name="accessibility_description">经开启后，在白名单 App 的前台物流页读取快递公司、运单号、商品名称与物流状态，存在本机。</string>
+    <string name="widget_large">速递雷达 · 聚合卡</string>
+    <string name="widget_strip">速递雷达 · 取件条</string>
+    <string name="widget_compact">速递雷达 · 精简卡</string>
+    <string name="widget_preview_pickup">待取件 · 预览</string>
+    <string name="widget_preview_code" tools:ignore="TypographyDashes">示例码 1-2-3456</string>
+    <string name="widget_preview_compact_code" tools:ignore="TypographyDashes">1-2-3456</string>
+    <string name="widget_preview_station">示例驿站</string>
+    <string name="widget_preview_code_secondary" tools:ignore="TypographyDashes">示例码 3-2-0789</string>
+    <string name="widget_preview_station_secondary">示例快递柜</string>
+    <string name="widget_preview_transit">运输中 · 示例物流</string>
+    <string name="copied">已复制</string>
+    <string name="code_unavailable">取件码已不可用</string>
+    <string name="unlock_pickup">解锁后可核销</string>
+    <string name="unlock_copy">请解锁以复制取件码</string>
+</resources>

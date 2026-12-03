@@ -1,0 +1,12 @@
+/.gradle/
+/.build-cache/
+/local.properties
+/.idea/
+/.kotlin/
+**/build/
+*.iml
+hs_err_pid*.log
+/ASTRA_*.md
+/SOL_*.md
+/PLAN*.md
+/FIX_PLAN*.md

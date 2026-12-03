@@ -1,0 +1,312 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 3,
+    "identityHash": "34515a6d55a3a7155171ae8733240c66",
+    "entities": [
+      {
+        "tableName": "parcels",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`parcelId` TEXT NOT NULL, `isDemo` INTEGER NOT NULL, `title` TEXT, `confirmedCarrierCode` TEXT, `normalizedTrackingNumber` TEXT, `pickupCode` TEXT, `pickupStation` TEXT, `pickupShelf` TEXT, `pickupEvidenceAt` INTEGER NOT NULL, `logisticsStatus` TEXT NOT NULL, `logisticsAt` INTEGER NOT NULL, `userPickupState` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `lookupState` TEXT NOT NULL, `lookupAt` INTEGER NOT NULL, `sourceAppPackage` TEXT, `pickupRevision` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`parcelId`))",
+        "fields": [
+          {
+            "fieldPath": "parcelId",
+            "columnName": "parcelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isDemo",
+            "columnName": "isDemo",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "confirmedCarrierCode",
+            "columnName": "confirmedCarrierCode",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "normalizedTrackingNumber",
+            "columnName": "normalizedTrackingNumber",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pickupCode",
+            "columnName": "pickupCode",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pickupStation",
+            "columnName": "pickupStation",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pickupShelf",
+            "columnName": "pickupShelf",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pickupEvidenceAt",
+            "columnName": "pickupEvidenceAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "logisticsStatus",
+            "columnName": "logisticsStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "logisticsAt",
+            "columnName": "logisticsAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPickupState",
+            "columnName": "userPickupState",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "createdAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lookupState",
+            "columnName": "lookupState",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lookupAt",
+            "columnName": "lookupAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceAppPackage",
+            "columnName": "sourceAppPackage",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pickupRevision",
+            "columnName": "pickupRevision",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "parcelId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_parcels_isDemo_confirmedCarrierCode_normalizedTrackingNumber",
+            "unique": true,
+            "columnNames": [
+              "isDemo",
+              "confirmedCarrierCode",
+              "normalizedTrackingNumber"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_parcels_isDemo_confirmedCarrierCode_normalizedTrackingNumber` ON `${TABLE_NAME}` (`isDemo`, `confirmedCarrierCode`, `normalizedTrackingNumber`)"
+          }
+        ]
+      },
+      {
+        "tableName": "capture_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `sourceType` TEXT NOT NULL, `sourceKey` TEXT NOT NULL, `contentFingerprint` TEXT NOT NULL, `eventAt` INTEGER NOT NULL, `receivedAt` INTEGER NOT NULL, `parcelId` TEXT, `isDemo` INTEGER NOT NULL, FOREIGN KEY(`parcelId`) REFERENCES `parcels`(`parcelId`) ON UPDATE NO ACTION ON DELETE SET NULL )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceType",
+            "columnName": "sourceType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceKey",
+            "columnName": "sourceKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contentFingerprint",
+            "columnName": "contentFingerprint",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventAt",
+            "columnName": "eventAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "receivedAt",
+            "columnName": "receivedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "parcelId",
+            "columnName": "parcelId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isDemo",
+            "columnName": "isDemo",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_capture_events_sourceType_sourceKey_contentFingerprint",
+            "unique": true,
+            "columnNames": [
+              "sourceType",
+              "sourceKey",
+              "contentFingerprint"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_capture_events_sourceType_sourceKey_contentFingerprint` ON `${TABLE_NAME}` (`sourceType`, `sourceKey`, `contentFingerprint`)"
+          },
+          {
+            "name": "index_capture_events_parcelId",
+            "unique": false,
+            "columnNames": [
+              "parcelId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_capture_events_parcelId` ON `${TABLE_NAME}` (`parcelId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "parcels",
+            "onDelete": "SET NULL",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "parcelId"
+            ],
+            "referencedColumns": [
+              "parcelId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "tracking_nodes",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `parcelId` TEXT NOT NULL, `fingerprint` TEXT NOT NULL, `eventAt` INTEGER NOT NULL, `status` TEXT NOT NULL, `description` TEXT NOT NULL, `city` TEXT, FOREIGN KEY(`parcelId`) REFERENCES `parcels`(`parcelId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "parcelId",
+            "columnName": "parcelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fingerprint",
+            "columnName": "fingerprint",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventAt",
+            "columnName": "eventAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "description",
+            "columnName": "description",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "city",
+            "columnName": "city",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_tracking_nodes_parcelId_fingerprint",
+            "unique": true,
+            "columnNames": [
+              "parcelId",
+              "fingerprint"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_tracking_nodes_parcelId_fingerprint` ON `${TABLE_NAME}` (`parcelId`, `fingerprint`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "parcels",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "parcelId"
+            ],
+            "referencedColumns": [
+              "parcelId"
+            ]
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '34515a6d55a3a7155171ae8733240c66')"
+    ]
+  }
+}
