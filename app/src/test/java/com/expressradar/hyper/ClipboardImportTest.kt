@@ -1,5 +1,6 @@
 package com.expressradar.hyper
 
+import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -25,18 +26,15 @@ import kotlinx.coroutines.runBlocking
 import com.expressradar.hyper.capture.ClipboardImportSession
 import com.expressradar.hyper.capture.ClipboardText
 import com.expressradar.hyper.capture.CaptureFields
-import com.expressradar.hyper.capture.Carrier
 import com.expressradar.hyper.capture.SmsPickupParser
 import com.expressradar.hyper.capture.clipboardText
 import com.expressradar.hyper.data.local.CaptureSwitch
 import com.expressradar.hyper.data.local.UserPreferences
 import com.expressradar.hyper.data.local.LogisticsStatus
 import com.expressradar.hyper.data.local.ParcelEntity
-import com.expressradar.hyper.data.local.ParcelWithNodes
 import com.expressradar.hyper.data.local.UserPickupState
-import com.expressradar.hyper.ui.TrackScreen
 import com.expressradar.hyper.ui.ImportPreview
-import com.expressradar.hyper.ui.prepareImportEntries
+import com.expressradar.hyper.ui.PickupDetailDialog
 import com.expressradar.hyper.ui.hyper.HyperTheme
 import org.junit.Assert.*
 import org.junit.Test
@@ -46,6 +44,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.SQLiteMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowClipboardManager
@@ -65,41 +64,34 @@ class CountingClipboard : ShadowClipboardManager() {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], shadows = [CountingClipboard::class], qualifiers = "w411dp-h891dp-xxhdpi")
+@Config(sdk = [34], application = Application::class, shadows = [CountingClipboard::class], qualifiers = "w411dp-h891dp-xxhdpi")
+@SQLiteMode(SQLiteMode.Mode.LEGACY)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ClipboardImportTest {
-    @Test fun importCarrierSuggestionStaysInPreviewAndCanBeChangedOrCleared() {
-        val jd = SmsPickupParser.parseUserImport("JD0000001234567").single()
-        val yt = SmsPickupParser.parseUserImport("YT0000001234567").single()
-        val unknown = CaptureFields(trackingNumber = "1352467890123", confirmedCarrierCode = "unrecognized")
-        val explicit = jd.copy(confirmedCarrierCode = "SF")
-        val states = prepareImportEntries(listOf(jd, yt, unknown, explicit))
-        assertNull(jd.confirmedCarrierCode)
-        assertNull(yt.confirmedCarrierCode)
-        assertEquals(listOf(null, null, null, "SF"), states.map { it.fields.confirmedCarrierCode })
-        val manual = states.first().selectCarrier(Carrier.SF)
-        assertEquals("SF", manual.fields.confirmedCarrierCode)
-        val cleared = states.first().selectCarrier(null)
-        assertNull(cleared.fields.confirmedCarrierCode)
-        assertEquals(jd.trackingNumber, cleared.fields.trackingNumber)
+    @Test fun explicitAndAutomaticImportIgnoreBareWaybillsAndTransitText() {
+        for (body in listOf("JD0000001234567", "运单号 1234567890123，正在派送")) {
+            assertTrue(SmsPickupParser.parseUserImport(body).isEmpty())
+            assertTrue(SmsPickupParser.parseAutomaticImport(body).isEmpty())
+        }
+        assertEquals("001234", SmsPickupParser.parseUserImport("００１２３４").single().pickupCode)
+        assertTrue(SmsPickupParser.parseAutomaticImport("001234").isEmpty())
     }
 
-    @Test fun previewOnlySavesCheckedRowsWithTheirPreparedCarriers() {
+    @Test fun previewShowsAndSavesOnlyCheckedPickupRows() {
         Robolectric.buildActivity(ComponentActivity::class.java).use { controller ->
             val activity = controller.create().get()
-            val entries = listOf(CaptureFields(trackingNumber = "JD0000001234567"),
+            val entries = listOf(CaptureFields(pickupCode = "000523", pickupStation = "北门驿站", pickupShelf = "A3",
+                trackingNumber = "JD0000001234567"), CaptureFields(pickupCode = "000524"),
                 CaptureFields(trackingNumber = "YT0000001234567"))
-            val existing = ParcelEntity("existing", false, null, null, entries.first().trackingNumber,
-                null, null, null, 0, LogisticsStatus.IN_TRANSIT, 0, UserPickupState.NOT_APPLICABLE, 1, 1)
             var saved: List<CaptureFields>? = null
             activity.setContent {
-                HyperTheme { ImportPreview(entries, listOf(existing), onDismiss = {}, onManual = { fail() }, onSave = { saved = it }) }
+                HyperTheme { ImportPreview(entries, onDismiss = {}, onManual = { fail() }, onSave = { saved = it }) }
             }
             controller.start().resume().visible()
             advanceUi()
             val view = ShadowDialog.getLatestDialog().window!!.decorView
             assertTrue(semantics(view).any { it.getOrNull(SemanticsProperties.Text)?.any { text ->
-                text.text == "将合并到已有同号包裹"
+                text.text == "货架或格口 A3"
             } == true })
             val checkboxes = buttons(view).filter { it.getOrNull(SemanticsProperties.ToggleableState) != null }
             assertEquals(2, checkboxes.size)
@@ -120,20 +112,24 @@ class ClipboardImportTest {
             }
         }
 
-    @Test fun coldStartupTabReturnDialogDismissalAndRefocusDoNotAccessClipBody() {
+    @Test
+    @Config(sdk = [30], application = ExpressRadarApp::class)
+    fun coldStartupTabReturnDialogDismissalAndRefocusDoNotAccessClipBody() {
         CountingClipboard.reads = 0
         WorkManager.initialize(RuntimeEnvironment.getApplication(), Configuration.Builder().build())
         Robolectric.buildActivity(MainActivity::class.java).use { controller ->
             controller.setup().visible()
             advanceUi()
             val activity = controller.get()
+            runBlocking { activity.radar.prepareDatabase() }
+            advanceUi()
             val home = activity.window.decorView
             activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip("SF1490827361542", 1))
 
             click(home, "＋ 手动添加")
             click(ShadowDialog.getLatestDialog().window!!.decorView, "取消")
-            click(home, "位置")
-            click(home, "快递")
+            click(home, "采集")
+            click(home, "取件")
             repeat(3) {
                 controller.windowFocusChanged(false)
                 controller.windowFocusChanged(true)
@@ -155,22 +151,19 @@ class ClipboardImportTest {
             Robolectric.buildActivity(ComponentActivity::class.java).use { controller ->
                 val activity = controller.create().get()
                 val row = ParcelEntity("parcel", false, null, "YTO", "YT0000001234567",
-                    null, null, null, 0, LogisticsStatus.UNKNOWN, 0, UserPickupState.NOT_APPLICABLE, 100, 100,
+                    "000523", "北门驿站", null, 100, LogisticsStatus.ARRIVED_STATION, 100, UserPickupState.WAITING_PICKUP, 100, 100,
                     sourceAppPackage = source)
                 var notice: String? = null
                 activity.setContent {
                     HyperTheme {
-                        TrackScreen(listOf(ParcelWithNodes(row, emptyList())),
-                            row.parcelId, UserPreferences(), resumeCount = 0, clearingCookies = false,
-                            select = {}, pickUp = {}, delete = {},
-                            message = { notice = it }, updateCarrier = { _, _, _ -> })
+                        PickupDetailDialog(row, false, "", { notice = it }, pickup = {}, delete = {}, dismiss = {})
                     }
                 }
                 controller.start().resume().visible()
                 advanceUi()
-                val view = activity.window.decorView
+                val view = ShadowDialog.getLatestDialog().window!!.decorView
                 val labels = buttons(view).flatMap { it.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
-                assertTrue(labels.toString(), "内嵌查物流" in labels)
+                assertTrue(labels.toString(), "复制取件码" in labels)
                 if (source == "com.xunmeng.pinduoduo") {
                     assertTrue(labels.toString(), "打开拼多多" in labels)
                     click(view, "打开拼多多")
@@ -239,7 +232,7 @@ class ClipboardImportTest {
         assertEquals(2, reads)
 
         clip = clip("SF1490827361542", 3)
-        assertEquals("SF1490827361542", detect(true, true, true).single().trackingNumber)
+        assertTrue(detect(true, true, true).isEmpty())
         assertTrue(detect(true, true, true).isEmpty())
         assertEquals(3, reads)
     }

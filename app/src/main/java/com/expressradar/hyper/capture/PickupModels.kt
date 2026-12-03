@@ -36,7 +36,15 @@ fun fingerprintOf(vararg fields: String?): String {
         digest.update(ByteBuffer.allocate(4).putInt(bytes?.size ?: -1).array())
         if (bytes != null) digest.update(bytes)
     }
-    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    val bytes = digest.digest()
+    val hex = "0123456789abcdef"
+    return buildString(bytes.size * 2) {
+        for (byte in bytes) {
+            val value = byte.toInt() and 0xff
+            append(hex[value ushr 4])
+            append(hex[value and 0x0f])
+        }
+    }
 }
 
 fun logisticsStatus(text: String): LogisticsStatus = when {

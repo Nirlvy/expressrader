@@ -36,7 +36,7 @@ import org.robolectric.shadows.ShadowToast
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29, 35, 36], application = Application::class)
 class NotificationSurfaceTest {
-    @Test fun standardProgressAndLockScreenPrivacy() {
+    @Test fun standardPickupNoticeAndLockScreenPrivacy() {
         val app = RuntimeEnvironment.getApplication()
         if (Build.VERSION.SDK_INT >= 33) shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val manager = app.getSystemService(NotificationManager::class.java)
@@ -59,14 +59,8 @@ class NotificationSurfaceTest {
         assertNull(posted.publicVersion.actions)
         assertFalse(posted.extras.containsKey(HyperFocusPayloadBuilder.EXTRA))
         assertEquals(0, posted.flags and Notification.FLAG_ONGOING_EVENT)
-        if (Build.VERSION.SDK_INT >= 36) {
-            assertEquals(Notification.ProgressStyle::class.java.name, posted.extras.getString(Notification.EXTRA_TEMPLATE))
-            assertFalse(posted.extras.containsKey("android.requestPromotedOngoing"))
-            assertNull(posted.shortCriticalText)
-        } else {
-            assertEquals(5, posted.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
-            assertEquals(4, posted.extras.getInt(Notification.EXTRA_PROGRESS))
-        }
+        assertFalse(posted.extras.containsKey(Notification.EXTRA_PROGRESS))
+        assertEquals(MainActivity.parcelIntent(app, parcel.parcelId).data, shadowOf(posted.contentIntent).savedIntent.data)
         val (copy, pickUp) = posted.actions
         assertEquals(CopyCodeActivity::class.java.name, shadowOf(copy.actionIntent).savedIntent.component?.className)
         assertTrue(shadowOf(copy.actionIntent).isActivity)
@@ -80,7 +74,8 @@ class NotificationSurfaceTest {
             assertTrue(copy.isAuthenticationRequired)
             assertTrue(pickUp.isAuthenticationRequired)
         }
-        notices.refresh(listOf(ParcelWithNodes(parcel.copy(isDemo = true), emptyList())), true, false)
+        notices.refresh(listOf(ParcelWithNodes(parcel.copy(pickupCode = null, userPickupState = UserPickupState.NOT_APPLICABLE,
+            logisticsStatus = LogisticsStatus.IN_TRANSIT), emptyList())), true, false)
         assertTrue(manager.activeNotifications.isEmpty())
     }
 

@@ -10,7 +10,6 @@ import com.expressradar.hyper.data.local.UserPreferences
 import com.expressradar.hyper.data.repository.ExpressRepository
 import com.expressradar.hyper.data.repository.Observation
 import com.expressradar.hyper.radar
-import com.expressradar.hyper.tracking.ChinaCityLocator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -76,50 +75,54 @@ internal data class IncomingNotification(
     val lines: List<String>,
     val omittedLines: Boolean
 ) : NotificationEvent {
-    fun fields(customRules: List<CustomPickupRule>): List<CaptureFields> {
+    internal fun parse(customRules: List<CustomPickupRule>): ParsedNotification {
         val fragments = fragments()
-        if (fragments.none(String::isNotBlank)) return emptyList()
+        if (fragments.none(String::isNotBlank)) return ParsedNotification(emptyList(), emptyList())
         val normalized = fragments.map(::normalizeRuleLiteral)
-        if (normalized.any(loginOrFees::containsMatchIn)) return emptyList()
+        if (normalized.any(loginOrFees::containsMatchIn)) return ParsedNotification(emptyList(), emptyList())
         val alipay = packageName == ALIPAY
         val incomplete = omittedLines || normalized.any { TRUNCATED_TEXT_BOUNDARY in it }
         if (alipay && (incomplete || normalized.any { financial.containsMatchIn(it) || alipayCredential.containsMatchIn(it) })) {
-            return emptyList()
+            return ParsedNotification(emptyList(), emptyList())
         }
         val transportTitle = alipay && title?.let(transport::containsMatchIn) == true
         val credentials = fragments.flatMap(SmsPickupParser::notificationCredentials).toSet()
         val templates = if (incomplete) emptyList() else customRules
-        val matches = (listOfNotNull(bigText, text) + lines + listOfNotNull(title)).distinct().flatMap { fragment ->
+        val fragmentsWithFields = (listOfNotNull(bigText, text) + lines + listOfNotNull(title)).distinct().mapNotNull { fragment ->
             val input = normalizeRuleLiteral(fragment)
-            if (alipay && !transportTitle && !transport.containsMatchIn(input)) return@flatMap emptyList()
-            SmsPickupParser.parseNotificationField(fragment, templates, credentials).map { fields ->
-                fields.copy(nodeCity = ChinaCityLocator.locate(fragment)?.name)
-            }
+            if (alipay && !transportTitle && !transport.containsMatchIn(input)) return@mapNotNull null
+            val fields = SmsPickupParser.parseNotificationField(fragment, templates, credentials)
+            if (fields.isEmpty()) null else fragment to fields
         }
-        if (matches.mapNotNull { it.pickupCode }.toSet().size > 1 ||
-            matches.mapNotNull { it.trackingNumber }.toSet().size > 1
-        ) {
-            return matches.flatMap { fields ->
-                listOfNotNull(
-                    fields.pickupCode?.let { fields.copy(confirmedCarrierCode = null, trackingNumber = null) },
-                    fields.trackingNumber?.let {
-                        fields.copy(confirmedCarrierCode = null, pickupCode = null, pickupStation = null, pickupShelf = null)
+        val matches = fragmentsWithFields.flatMap { it.second }
+        val ambiguous = fragmentsWithFields.map { it.second }.filter { fields ->
+            fields.mapNotNull { it.pickupCode }.distinct().size > 1 ||
+                fields.mapNotNull { it.trackingNumber }.distinct().size > 1
+        }.flatten()
+        val ambiguousCodes = ambiguous.mapNotNull { it.pickupCode }.toSet()
+        val conflictingNumbers = matches.filter { it.pickupCode != null && it.trackingNumber != null }
+            .groupBy { it.trackingNumber }.filterValues { pairs -> pairs.map { it.pickupCode }.distinct().size > 1 }
+            .keys
+        val ambiguousNumbers = ambiguous.mapNotNull { it.trackingNumber }.toSet() + conflictingNumbers
+        val pickups = matches.filter { it.pickupCode != null }.map {
+            if (it.pickupCode in ambiguousCodes || it.trackingNumber in ambiguousNumbers) {
+                it.copy(trackingNumber = null, confirmedCarrierCode = null)
+            } else it
+        }
+        val paired = pickups.filter { it.trackingNumber != null }.groupBy { it.pickupCode }
+        val withStation = pickups.filter { it.pickupStation != null }.map { it.pickupCode }.toSet()
+        val distinct = pickups.filter { value ->
+            value.trackingNumber != null || (
+                (value.pickupStation != null || value.pickupCode !in withStation) &&
+                    paired[value.pickupCode].orEmpty().none {
+                        it.pickupStation == null || value.pickupStation == null || it.pickupStation == value.pickupStation
                     }
                 )
-            }.distinctBy { Triple(it.pickupCode, it.trackingNumber, it.status) }
-        }
-        // The expanded body may repeat a collapsed preview. Keep a richer complete record
-        // when it supplies the same pickup code or waybill without a conflicting credential.
-        return matches.filter { current ->
-            matches.none { other ->
-                other != current && other.status == current.status && (
-                    (current.pickupCode != null && current.pickupCode == other.pickupCode &&
-                        current.trackingNumber == null && other.trackingNumber != null) ||
-                    (current.trackingNumber != null && current.trackingNumber == other.trackingNumber &&
-                        current.pickupCode == null && other.pickupCode != null))
-            }
-        }.distinctBy { Triple(it.pickupCode, it.trackingNumber, it.status) }
+        }.distinctBy { it.pickupCode to (it.trackingNumber ?: it.pickupStation) }
+        return ParsedNotification(distinct, fragmentsWithFields)
     }
+
+    fun fields(customRules: List<CustomPickupRule>): List<CaptureFields> = parse(customRules).pickups
 
     // Keep the opaque content version compatible with installed notification sessions.
     fun contentVersion(): String = fingerprintOf(fragments().joinToString("\n").take(SmsPickupParser.MAX_TEXT))
@@ -139,6 +142,37 @@ internal data class IncomingNotification(
             RegexOption.IGNORE_CASE
         )
         private val transport = Regex("菜鸟|丰巢|驿站|快递|快件|包裹|运单|物流|派送|取件码|取货码|货架码|开柜码")
+    }
+}
+
+// Old rows hash the extracted city inside the content fingerprint. Try possible city
+// spans only against an existing instance's ledger, including events whose parcel was deleted.
+internal class ParsedNotification(
+    val pickups: List<CaptureFields>,
+    private val fragments: List<Pair<String, List<CaptureFields>>>
+) {
+    fun legacyFingerprints(version: String, code: String): Sequence<String> = sequence {
+        val all = fragments.flatMap { it.second }
+        val split = all.mapNotNull { it.pickupCode }.distinct().size > 1 ||
+            all.mapNotNull { it.trackingNumber }.distinct().size > 1
+        for ((fragment, fields) in fragments) {
+            for (match in fields.filter { it.pickupCode == code }) {
+                val legacy = if (split) match.copy(confirmedCarrierCode = null, trackingNumber = null) else match
+                yield(fingerprintOf(version, legacy.fingerprint()))
+                for (run in hanText.findAll(fragment)) {
+                    for (start in run.range) {
+                        for (length in 2..minOf(4, run.range.last - start + 1)) {
+                            val alternative = legacy.copy(nodeCity = fragment.substring(start, start + length))
+                            yield(fingerprintOf(version, alternative.fingerprint()))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private companion object {
+        val hanText = Regex("\\p{IsHan}+")
     }
 }
 
@@ -223,14 +257,15 @@ internal class NotificationInbox(
     ): Pair<String, Int>? {
         val prefs = readPrefs()
         if (!prefs.enabled(CaptureSwitch.NOTIFICATIONS)) return null
-        val fields = incoming.fields(prefs.customRules)
-        if (fields.isEmpty()) return null
+        val parsed = incoming.parse(prefs.customRules)
+        if (parsed.pickups.isEmpty()) return null
         val key = instances.previewKey(incoming.identity)
         val version = incoming.contentVersion()
-        val observations = fields.map {
+        val observations = parsed.pickups.map {
             Observation(SourceType.NOTIFICATION, key, it.copy(sourceAppPackage = incoming.packageName),
                 incoming.identity.postTime, receivedAt,
-                fingerprintOf(version, it.fingerprint()))
+                "pickup:" + fingerprintOf(version, it.fingerprint()),
+                legacyNotificationFingerprints = { parsed.legacyFingerprints(version, requireNotNull(it.pickupCode)) })
         }
         val count = repository.capture(observations) {
             readPrefs().enabled(CaptureSwitch.NOTIFICATIONS) && instances.post(incoming.identity, key)

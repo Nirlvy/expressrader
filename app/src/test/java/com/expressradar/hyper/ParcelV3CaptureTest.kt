@@ -5,7 +5,6 @@ import com.expressradar.hyper.capture.*
 import com.expressradar.hyper.data.local.*
 import com.expressradar.hyper.data.repository.ExpressRepository
 import com.expressradar.hyper.data.repository.Observation
-import com.expressradar.hyper.ui.ManualWaybillInput
 import com.expressradar.hyper.ui.sourceAppLabel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -35,16 +34,16 @@ class ParcelV3CaptureTest {
             status = LogisticsStatus.ARRIVED_STATION, sourceAppPackage = "com.xunmeng.pinduoduo")
         val original = Observation(SourceType.ACCESSIBILITY, "same-logistics", fields, 100)
         val rejected = repository.captureOutcome(listOf(original)) { false }
-        assertNull(feedback.message(rejected, "圆通", 0))
+        assertNull(feedback.message(rejected, 0))
         val created = repository.captureOutcome(listOf(original))
         assertEquals(1, created.insertedParcels)
-        assertEquals("速递雷达：已捕获圆通快递", feedback.message(created, "圆通", 0))
+        assertEquals("速递雷达：已捕获取件码", feedback.message(created, 0))
         val station = "妈妈驿站代收点｜云杉新街45号便利店内"
         val update = Observation(SourceType.ACCESSIBILITY, "same-logistics", fields.copy(pickupStation = station), 200)
         val enriched = repository.captureOutcome(listOf(update))
         assertEquals(1, enriched.updatedParcels)
         assertEquals(created.matchedParcelIds, enriched.matchedParcelIds)
-        assertNull(feedback.message(enriched, "圆通", 200))
+        assertNull(feedback.message(enriched, 200))
         assertEquals(station, repository.snapshot().single().parcel.pickupStation)
         assertEquals("拼多多", sourceAppLabel(repository.snapshot().single().parcel.sourceAppPackage))
         val timeOnly = repository.captureOutcome(listOf(update.copy(eventAt = 300, contentFingerprint = "time-only")))
@@ -54,36 +53,9 @@ class ParcelV3CaptureTest {
         val duplicate = repository.captureOutcome(listOf(update))
         assertEquals(0, duplicate.events)
         assertEquals(1, duplicate.existingParcels)
-        assertNull(feedback.message(duplicate, "圆通", 14_999))
-        assertEquals("该快递已经保存过", feedback.message(duplicate, "圆通", 15_000))
+        assertNull(feedback.message(duplicate, 14_999))
+        assertEquals("该取件码已经保存过", feedback.message(duplicate, 15_000))
         assertEquals(3, db.parcels().eventCount())
-    }
-
-    @Test fun manualWaybillRequiresExplicitCarrierAndEditResetsOverride() = verify { _, repository ->
-        val input = ManualWaybillInput().edit(" ＹＴ0000001234567 ")
-        val fields = requireNotNull(input.waybill())
-        repository.capture(listOf(Observation(SourceType.MANUAL, "manual-waybill",
-            fields.copy(sourceAppPackage = "com.xunmeng.pinduoduo"), 100)))
-        val row = repository.snapshot().single().parcel
-        assertNull(row.confirmedCarrierCode)
-        assertEquals("YT0000001234567", row.normalizedTrackingNumber)
-        assertNull(row.sourceAppPackage)
-        assertNull(sourceAppLabel(row.sourceAppPackage))
-        assertEquals("SF", input.select(Carrier.SF).waybill()?.confirmedCarrierCode)
-        assertNull(input.select(null).waybill()?.confirmedCarrierCode)
-        assertNull(input.select(Carrier.SF).edit("JD0123456789012").waybill()?.confirmedCarrierCode)
-        assertNull(input.edit("YT***1234567").waybill())
-        assertNull(input.edit("00000012345678").waybill()?.confirmedCarrierCode)
-        val pasted = SmsPickupParser.parseUserImport("YT0000001234567").single()
-        repository.capture(listOf(Observation(SourceType.CLIPBOARD, "clipboard-waybill", pasted, 100)))
-        assertEquals(row.parcelId, repository.snapshot().single().parcel.parcelId)
-        assertTrue(repository.updateCarrier(row.parcelId, "YT0000001234567", Carrier.YTO))
-        val conflict = pasted.copy(confirmedCarrierCode = "SF")
-        repository.capture(listOf(Observation(SourceType.MANUAL, "conflicting-carrier", conflict, 100)))
-        val second = repository.snapshot().single { it.parcel.parcelId != row.parcelId }.parcel
-        assertFalse(repository.updateCarrier(second.parcelId, "YT0000001234567", Carrier.YTO))
-        assertTrue(repository.updateCarrier(row.parcelId, "YT0000001234567", null))
-        assertNull(repository.find(row.parcelId)?.confirmedCarrierCode)
     }
 
     @Test fun smsAndNotificationWithOnlySameCodeRetainBothRecordsInBothArrivalOrders() {

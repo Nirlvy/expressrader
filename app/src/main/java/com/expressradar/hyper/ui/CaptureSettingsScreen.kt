@@ -31,7 +31,6 @@ import com.expressradar.hyper.data.local.SMS_HISTORY_DAY_OPTIONS
 import com.expressradar.hyper.data.local.UserPreferences
 import com.expressradar.hyper.data.local.smsHistoryCutoff
 import com.expressradar.hyper.notification.NoticeCapability
-import com.expressradar.hyper.tracking.WebAccount
 import com.expressradar.hyper.ui.hyper.*
 import com.expressradar.hyper.widget.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
@@ -47,8 +46,7 @@ private val captureTime = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.s
 @Composable
 internal fun CaptureSettingsScreen(
     radar: RadarContainer, prefs: UserPreferences, resumeCount: Int, demoPresent: Boolean,
-    message: (String) -> Unit, openAccount: (WebAccount) -> Unit, clearingCookies: Boolean,
-    clearWebAccounts: () -> Unit, enableDemo: () -> Unit, clearDemo: () -> Unit
+    message: (String) -> Unit, enableDemo: () -> Unit, clearDemo: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -58,7 +56,6 @@ internal fun CaptureSettingsScreen(
     val lastCapture by ClosedAppAccessibilityService.lastCapture.collectAsState()
     var disclosure by remember { mutableStateOf(false) }
     var editPhone by remember { mutableStateOf(false) }
-    var clearCookies by remember { mutableStateOf(false) }
     var pruneSmsDays by remember { mutableStateOf<Int?>(null) }
     val readSms = remember(resumeCount, check) { context.checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED }
     val receiveSms = remember(resumeCount, check) { context.checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED }
@@ -167,7 +164,7 @@ internal fun CaptureSettingsScreen(
                     SmallText("最近触发 $time · 读取 ${it.nodeCount} 节点 · 匹配 ${it.matchedCount} 件（新增 ${it.insertedCount} · 补全 ${it.updatedCount}）")
                 }
                 GroupDivider()
-                SettingToggle("前台自动检测剪贴板", "首页解锁并获焦时可预览新复制的物流文本",
+                SettingToggle("前台自动检测剪贴板", "首页解锁并获焦时可预览新复制的取件短信",
                     prefs.enabled(CaptureSwitch.CLIPBOARD_AUTO)) { set(CaptureSwitch.CLIPBOARD_AUTO, it) }
                 SmallText("短信授权受安装来源和系统设置影响。文本解析在本机完成，仅保存识别字段。")
             }
@@ -177,7 +174,7 @@ internal fun CaptureSettingsScreen(
             HyperCard(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionTitle("包裹通知")
                 GroupDivider()
-                SettingToggle("标准进度通知", capability?.let {
+                SettingToggle("标准待取件通知", capability?.let {
                     if (!it.permission) "系统通知权限未开启" else if (!it.channelEnabled) "包裹动态频道已关闭" else "系统通知权限与频道已开启"
                 } ?: "正在读取通知能力", prefs.enabled(CaptureSwitch.POST_NOTICES)) {
                     set(CaptureSwitch.POST_NOTICES, it)
@@ -193,26 +190,7 @@ internal fun CaptureSettingsScreen(
         }
         item {
             HyperCard(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionTitle("账号登录（本机 Cookie）")
-                SmallText("可登录淘宝／菜鸟查看待收货订单并导入单票物流。")
-                for (account in WebAccount.entries) {
-                    GroupDivider()
-                    val status = prefs.webAccount(account)
-                    val state = when {
-                        clearingCookies -> "正在清除"
-                        status.needsVerification -> "待验证"
-                        status.saved -> "已保存登录 Cookie"
-                        else -> "未登录"
-                    }
-                    SmallText("${account.label} · $state")
-                    val action = when {
-                        status.needsVerification -> "重新登录${account.label}"
-                        !status.saved -> "登录${account.label}"
-                        else -> "查看淘宝待收货订单"
-                    }
-                    HyperPill(action, enabled = !clearingCookies) { openAccount(account) }
-                }
-                HyperPill("退出淘宝／菜鸟并清除内嵌网页数据", enabled = !clearingCookies) { clearCookies = true }
+                SectionTitle("驿站脱敏")
                 GroupDivider()
                 SmallText("手机号尾号 · " + if (prefs.phoneLastFour.length == 4) "已在本机保存" else "未保存")
                 HyperPill("设置手机号尾号") { editPhone = true }
@@ -249,7 +227,7 @@ internal fun CaptureSettingsScreen(
         item {
             HyperCard(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionTitle("演示数据")
-                SmallText("演示包裹只在 App 内展示，便于体验取件和物流节点。")
+                SmallText("演示包裹只在 App 内展示，便于体验取件码管理。")
                 HyperPill(if (demoPresent) "清除演示包裹" else "开启演示") {
                     if (demoPresent) clearDemo() else enableDemo()
                 }
@@ -257,8 +235,8 @@ internal fun CaptureSettingsScreen(
         }
     }
 
-    if (disclosure) AlertDialog(onDismissRequest = { disclosure = false }, title = { Text("授权读取物流页？") },
-        text = { Text("在你打开拼多多、抖音或淘宝的物流页面时，读取同一包裹卡内可见的承运商、运单号、商品名、取件码、驿站和物流状态，保存在本机。无需登录操作、模拟点击或截图。部分页面的字段可能被隐藏，可分享文本或手动录入。") },
+    if (disclosure) AlertDialog(onDismissRequest = { disclosure = false }, title = { Text("授权提取取件码？") },
+        text = { Text("在你打开拼多多、抖音或淘宝的物流页面时，读取同一包裹卡内可见的取件码、驿站和货架。卡内明确展示的运单号用于关联同一件包裹。采集结果保存在本机。") },
         confirmButton = {
             TextButton(onClick = { disclosure = false; set(CaptureSwitch.ACCESSIBILITY, true); details(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                 Text("同意并前往设置")
@@ -283,18 +261,6 @@ internal fun CaptureSettingsScreen(
             dismissButton = { TextButton(onClick = { pruneSmsDays = null }) { Text("取消") } }
         )
     }
-    if (clearCookies) AlertDialog(
-        onDismissRequest = { clearCookies = false },
-        title = { Text("退出淘宝／菜鸟并清除内嵌网页数据？") },
-        text = { Text("将退出淘宝／菜鸟、京东和拼多多，清除内嵌网页的 Cookie 和网页存储。") },
-        confirmButton = {
-            TextButton(enabled = !clearingCookies, onClick = {
-                clearCookies = false
-                clearWebAccounts()
-            }) { Text("清除") }
-        },
-        dismissButton = { TextButton(onClick = { clearCookies = false }) { Text("取消") } }
-    )
     if (editPhone) {
         var tail by remember { mutableStateOf(prefs.phoneLastFour) }
         AlertDialog(onDismissRequest = { editPhone = false }, title = { Text("手机号后四位") },

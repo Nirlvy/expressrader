@@ -77,11 +77,11 @@ class AccessibilityCaptureTest {
         val sensitive = node("敏感字段").apply { setAccessibilityDataSensitive(true); add(node("敏感子树")) }
         val differentWindow = node("同包异窗", owner = window(13))
         val root = node("物流详情").apply {
-            add(hidden, offscreen, transparentTab, password, editable, sensitive, differentWindow)
+            add(hidden, node("取件码 001234"), offscreen, transparentTab, password, editable, sensitive, differentWindow)
         }
         val result = snapshot(root)
         assertFalse(result.truncated)
-        assertEquals("物流详情\n极兔速递 JT5291847362019\n", result.root!!.visibleText())
+        assertEquals("物流详情\n极兔速递 JT5291847362019\n取件码 001234\n", result.root!!.visibleText())
         val fields = ScreenTextLogisticsExtractor.extract(app, result.root, result.truncated).single()
         assertEquals("JT5291847362019", fields.trackingNumber)
     }
@@ -89,18 +89,18 @@ class AccessibilityCaptureTest {
     @Test fun overlappingFullScreenMapAndLogisticsDrawerAreBothReadable() = runBlocking {
         val map = node().apply { add(node("地图"), node("北京市已签收")) }
         val drawer = node().apply {
-            add(node("查看物流"), node("极兔速递"), node("JT5291847362019"), node("复制"), node("杭州市正在派送"))
+            add(node("查看物流"), node("极兔速递"), node("JT5291847362019"), node("复制"), node("提件码 001234"), node("青禾驿站"))
         }
         for (panels in listOf(arrayOf(map, drawer), arrayOf(drawer, map))) {
             val result = snapshot(node().apply { add(*panels) })
             assertFalse(result.truncated)
-            assertEquals(10, result.nodeCount)
+            assertEquals(11, result.nodeCount)
             assertTrue(result.root!!.visibleText().contains("地图"))
             val captured = ScreenTextLogisticsExtractor.extract(app, result.root, result.truncated).single()
             assertEquals("JT5291847362019", captured.trackingNumber)
             assertEquals("JT", captured.confirmedCarrierCode)
-            assertEquals("杭州", captured.nodeCity)
-            assertEquals(LogisticsStatus.DELIVERING, captured.status)
+            assertEquals("青禾驿站", captured.pickupStation)
+            assertEquals(LogisticsStatus.ARRIVED_STATION, captured.status)
         }
     }
 
@@ -108,13 +108,13 @@ class AccessibilityCaptureTest {
         val map = node(rect = Rect(8, 94, 400, 764)).apply { add(node("地图")) }
         val drawer = node(rect = Rect(0, 80, 400, 750)).apply {
             ReflectionHelpers.setField(shadowOf(this), "children",
-                listOf(node("极兔速递"), null, node("JT5291847362019"), node("杭州市已到驿站")))
+                listOf(node("极兔速递"), null, node("JT5291847362019"), node("杭州市已到驿站"), node("取件码 001234")))
         }
         assertNull(drawer.getChild(1))
-        val root = node("订单详情").apply { add(drawer, map) }
+        val root = node("物流详情").apply { add(drawer, map) }
         val result = snapshot(root)
         assertFalse(result.truncated)
-        assertEquals(7, result.nodeCount)
+        assertEquals(8, result.nodeCount)
         val fields = ScreenTextLogisticsExtractor.extract(app, result.root!!, result.truncated).single()
         assertEquals("JT5291847362019", fields.trackingNumber)
         assertEquals(LogisticsStatus.ARRIVED_STATION, fields.status)
@@ -139,9 +139,9 @@ class AccessibilityCaptureTest {
             assertTrue(ScreenTextLogisticsExtractor.extract(app, result.root!!, result.truncated).isEmpty())
         }
         val cardRoot = node("物流详情").apply {
-            add(node("运单号：78392018472910"), node("快递公司：中通"), tooManyChildren)
+            add(node("取件码 001234"), node("快递公司：中通"), tooManyChildren)
         }
         val truncated = snapshot(cardRoot)
-        assertNull(ScreenTextLogisticsExtractor.extract(app, truncated.root!!, truncated.truncated).single().confirmedCarrierCode)
+        assertTrue(ScreenTextLogisticsExtractor.extract(app, truncated.root!!, truncated.truncated).isEmpty())
     }
 }

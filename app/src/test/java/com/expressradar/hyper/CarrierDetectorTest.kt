@@ -9,27 +9,23 @@ import org.junit.Test
 class CarrierDetectorTest {
     @Test fun retainsLeadingZerosAndRequiresAnExplicitCarrierForStrongIdentity() {
         assertEquals("000001234567", CarrierDetector.labeledNumbers("订单号123456789000；运单号：０００００１２３４５６７").single())
-        assertEquals(Carrier.SF, CarrierDetector.suggestedCarrier("SF0000123456789"))
-        val unconfirmed = SmsPickupParser.parse("运单号 SF0000123456789 正在派送").single()
+        val unconfirmed = SmsPickupParser.parse("运单号 SF0000123456789 正在派送，取件码 001234").single()
         assertEquals("SF0000123456789", unconfirmed.trackingNumber)
         assertNull(unconfirmed.confirmedCarrierCode)
         assertEquals(Carrier.SF, CarrierDetector.carrierIn("快递公司：顺丰速运\n运单号：SF0000123456789"))
     }
 
-    @Test fun importsCompleteUserWaybillsAndOnlyConfirmsAnExplicitName() {
+    @Test fun onlyUsesWaybillsAsEvidenceForAnExplicitPickup() {
         val numbers = listOf("SF1490827361542", "JT5291847362019", "YT8829104756123", "JD0194827361904",
             "78392018472910", "000001234567", "JDVA0194827361904", "EE012345678CN")
         for (number in numbers) {
-            val fields = SmsPickupParser.parseUserImport(number).single()
+            assertTrue(SmsPickupParser.parseUserImport(number).isEmpty())
+            val fields = SmsPickupParser.parseUserImport("运单号 $number，取件码 001234").single()
             assertEquals(number, fields.trackingNumber)
             assertNull(fields.confirmedCarrierCode)
-            assertNull(fields.pickupCode)
+            assertEquals("001234", fields.pickupCode)
             assertTrue(SmsPickupParser.parse(number).isEmpty())
         }
-        for ((text, carrier) in mapOf(
-            "极兔速递 JT5291847362019" to "JT", "中通快递 78392018472910" to "ZTO",
-            "圆通速递：YT8829104756123" to "YTO", "顺丰速运 运单号：SF1490827361542" to "SF"
-        )) assertEquals(text, carrier, SmsPickupParser.parseUserImport(text).single().confirmedCarrierCode)
     }
 
     @Test fun explicitImportRejectsNonWaybillsAndAutomaticImportRejectsUnaffiliatedDigits() {
@@ -42,36 +38,19 @@ class CarrierDetectorTest {
         for (text in listOf("682491", "78392018472910", "12345678901", "A012345678901")) {
             assertTrue(text, SmsPickupParser.parseAutomaticImport(text).isEmpty())
         }
-        assertEquals("SF1490827361542", SmsPickupParser.parseAutomaticImport("SF1490827361542").single().trackingNumber)
+        assertTrue(SmsPickupParser.parseAutomaticImport("SF1490827361542").isEmpty())
     }
 
     @Test fun oneXIsPartOfACompleteWaybillAcrossSources() {
         for (number in listOf("EX012345678CN", "SF1490X27361542", "JDX0194827361904")) {
             val field = "运单号：$number"
-            val web = "物流详情\n$field\n2025-11-27 18:00 上海已揽收"
             assertEquals(number, CarrierDetector.normalizeNumber(number.lowercase()))
-            assertEquals(number, SmsPickupParser.parse("【快递】$field，正在派送").single().trackingNumber)
-            assertEquals(number, SmsPickupParser.parseUserImport(field).single().trackingNumber)
-            assertEquals(number, com.expressradar.hyper.tracking.WebTrackingPageParser.extractParcelForImport(web)?.number)
+            assertEquals(number, SmsPickupParser.parse("【快递】$field，取件码 001234").single().trackingNumber)
+            assertEquals(number, SmsPickupParser.parseUserImport("$field，取件码 001234").single().trackingNumber)
             val masked = field.replace("X", "ｘＸ")
             assertTrue(CarrierDetector.labeledNumbers(masked).isEmpty())
             assertTrue(SmsPickupParser.parseUserImport(masked).isEmpty())
-            assertNull(com.expressradar.hyper.tracking.WebTrackingPageParser.extractParcelForImport(web.replace(field, masked)))
         }
-    }
-
-    @Test fun suggestsCarrierFamiliesWithoutUsingThemAsEvidence() {
-        val fixtures = mapOf(
-            "SF1490827361542" to Carrier.SF, "JD0194827361904" to Carrier.JD, "JDV0194827361904" to Carrier.JD,
-            "JDVA0194827361904" to Carrier.JD, "JT5291847362019" to Carrier.JT, "YT8829104756123" to Carrier.YTO,
-            "73123456789012" to Carrier.ZTO, "75123456789012" to Carrier.ZTO, "76123456789012" to Carrier.ZTO,
-            "78392018472910" to Carrier.ZTO, "4312345678901" to Carrier.YUNDA, "46123456789012" to Carrier.YUNDA,
-            "311234567890123" to Carrier.YUNDA, "381234567890123" to Carrier.YUNDA, "771234567890123" to Carrier.STO,
-            "9712345678901" to Carrier.EMS, "9812345678901" to Carrier.EMS, "1112345678901" to Carrier.EMS,
-            "1212345678901" to Carrier.EMS, "EE012345678CN" to Carrier.EMS,
-            "6112345678901" to Carrier.CAINIAO, "CAINIAO1234567890" to Carrier.CAINIAO
-        )
-        fixtures.forEach { (number, carrier) -> assertEquals(number, carrier, CarrierDetector.suggestedCarrier(number)) }
     }
 
     @Test fun rejectsOrderNumbersAndMasks() {
@@ -112,14 +91,14 @@ class CarrierDetectorTest {
             assertTrue(suffix.take(12), SmsPickupParser.parseUserImport(text).isEmpty())
             assertTrue(suffix.take(12), SmsPickupParser.parseAutomaticImport(text).isEmpty())
         }
-        assertEquals("SF1234567890", SmsPickupParser.parse("$message\n* 派送备注").single().trackingNumber)
+        assertEquals("SF1234567890", CarrierDetector.labeledNumbers("$message\n* 派送备注").single())
     }
 
     @Test fun requiresAVisibleBoundaryAtATruncatedTextEdge() {
         val message = "【顺丰】正在派送，运单号：SF00001234"
         fun padToLimit(suffix: String) = " ".repeat(SmsPickupParser.MAX_TEXT - message.length - suffix.length) + message + suffix
 
-        assertEquals("SF00001234", SmsPickupParser.parse(padToLimit("")).single().trackingNumber)
+        assertEquals("SF00001234", CarrierDetector.labeledNumbers(padToLimit("")).single())
         for (nearEdge in listOf("", "  ", " \n ", ".")) {
             val cut = padToLimit(nearEdge)
             assertTrue(SmsPickupParser.parse(cut + "…6789").isEmpty())
@@ -127,7 +106,7 @@ class CarrierDetectorTest {
             assertTrue(SmsPickupParser.parseUserImport(cut + "…").isEmpty())
         }
         val complete = padToLimit("，") + "其他说明"
-        assertEquals("SF00001234", SmsPickupParser.parse(complete).single().trackingNumber)
+        assertEquals("SF00001234", CarrierDetector.labeledNumbers(complete.take(SmsPickupParser.MAX_TEXT), wasTruncated = true).single())
     }
 
     @Test fun rejectsAVisiblePrefixBeforeMixedSeparatorsAtATruncatedTextEdge() {

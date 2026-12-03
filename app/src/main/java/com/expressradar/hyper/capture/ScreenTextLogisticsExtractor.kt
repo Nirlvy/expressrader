@@ -1,7 +1,8 @@
 package com.expressradar.hyper.capture
 
 import com.expressradar.hyper.data.local.LogisticsStatus
-import com.expressradar.hyper.tracking.ChinaCityLocator
+import com.expressradar.hyper.data.local.SourceType
+import com.expressradar.hyper.data.repository.Observation
 
 data class ScreenNode(
     val text: String = "",
@@ -20,39 +21,109 @@ object ScreenTextLogisticsExtractor {
     const val DOUYIN = "com.ss.android.ugc.aweme"
     const val TAOBAO = "com.taobao.taobao"
     val allowedPackages = setOf(PINDUODUO, DOUYIN, TAOBAO)
-    private val detailHeadings = setOf("物流详情", "包裹详情", "物流时间轴")
+
+    private val detailHeadings = setOf("物流详情", "包裹详情", "物流时间轴", "物流信息", "物流跟踪", "快递信息", "查看物流", "取件详情")
     private val listHeadings = setOf("待收货", "全部订单", "我的订单", "订单列表", "待发货")
-    private val pageHeadings = detailHeadings + listHeadings + setOf("物流信息", "物流跟踪", "快递信息", "查看物流")
     private val excluded = Regex("^(?:请先登录|立即登录|登录拼多多|手机号码登录|手机号登录|微信登录|登录|登录页面|支付|支付页面|确认支付|支付密码|收银台|拼多多收银台|立即支付|在线客服|客服聊天|聊天|广告|速递雷达)(?:[：: ].*)?$")
-    private val labeledNumber = Regex(CarrierDetector.NUMBER_LABEL)
+    private val recommendation = Regex("^(?:为你推荐|为您推荐|猜你喜欢|相关推荐|推荐商品|商品推荐)(?:[：: ].*)?$")
+    private val pickupLabel = "(?:取件码|取货码|提件码|开柜码)"
+    private val labelOnly = Regex("^$pickupLabel[：: \t]*$")
+    private val inline = Regex("(?:^|[，,。；;：: \t])$pickupLabel(?=[：:为是 \tA-Za-z0-9【\\[「(（])")
+    private val valueOnly = Regex("^(?:【[^】]+】|\\[[^]]+]|「[^」]+」|\\([^)]+\\)|[A-Z0-9]+(?:[ -][A-Z0-9]+){0,3})$",
+        RegexOption.IGNORE_CASE)
+    private val sensitive = Regex("验证码|校验码|动态密码|动态口令|登录密码|支付密码|登录|支付")
+    private val stationLabel = Regex("^(?:驿站名称|驿站|取件地址|取件点|代收点|地址)[：:]")
+    private val stationName = Regex("^[^，,。；;：:]{1,60}(?:驿站|快递柜|智能柜|代收点|自提点|快递超市|快递点|兔喜生活|丰巢)$")
+    private val pickupState = Regex("待取件|待领取|待自提|已入柜|已到驿站|已放入代收点")
+    private val cardHeadings = setOf("待取件", "待领取", "待自提", "订单详情")
+    private val shelfLabel = Regex("^(?:货架号|货架|格口|柜号)[：: \t]*([A-Z0-9-]{1,15})$", RegexOption.IGNORE_CASE)
     private val numberLine = Regex("[^\r\n]+")
     private val copySuffix = Regex("[ \\t]*(?:复制单号|复制运单号|复制)$")
     private val carrierField = Regex("^(?:快递公司|物流公司|承运商)[：: \\t]*")
     private val labeledTitle = Regex("(?m)^(?:商品名称|商品标题|商品)[：:][ \\t]*([^\\n]{1,80})$")
-    private val recommendationHeading = Regex("^(?:为你推荐|为您推荐|猜你喜欢|相关推荐|推荐商品)(?:[：: ].*)?$")
-    private val transitLine = Regex("已发货|到达|离开|发往|已发出")
 
     fun extract(packageName: String, root: ScreenNode, truncated: Boolean = false): List<CaptureFields> {
         if (packageName !in allowedPackages) return emptyList()
-        val lines = root.visibleText().lineSequence().map(String::trim).toList()
+        val page = withoutRecommendations(root) ?: return emptyList()
+        val lines = page.visibleText().lineSequence().map(String::trim).toList()
         if (lines.any(excluded::matches)) return emptyList()
-        val listPage = lines.any { it in listHeadings } || root.isCollection
-        val page = if (!truncated && !listPage) withoutRecommendations(root) else root
-        val named = namedNumbers(page)
-        val text = page.visibleText()
-        val completeNumbers = (CarrierDetector.labeledNumbers(text) + named.map { it.second })
-            .filter(CarrierDetector::isImportWaybill).toSet()
-        val singleNamed = completeNumbers.size == 1 && named.isNotEmpty() && !truncated && !listPage
-        if (lines.none { it in pageHeadings } && !singleNamed &&
-            (named.isEmpty() || statusText(text) == null)
-        ) return emptyList()
-        val detailPage = !truncated && !listPage && (singleNamed || lines.any { it in detailHeadings })
-        return cards(page, detailPage, truncated).filter { it.trackingNumber in completeNumbers }
-            .distinctBy { it.trackingNumber }.map { it.copy(sourceAppPackage = packageName) }
+        val listPage = lines.any { it in listHeadings }
+        val detailPage = lines.any { it in detailHeadings } && !listPage
+        val detail = if (detailPage && !truncated) detailScope(page) else null
+        return cards(detail ?: page, detail != null, !truncated, allowInferenceHere = !listPage)
+            .distinctBy { it.trackingNumber ?: (it.pickupCode to it.pickupStation) }
+            .map { it.copy(sourceAppPackage = packageName) }
     }
 
-    // An empty line separates independent subtrees. Pair lines within one node or
-    // across adjacent leaf siblings, never across collection items or card containers.
+    internal fun observations(app: String, root: ScreenNode, truncated: Boolean, at: Long): List<Observation> =
+        extract(app, root, truncated).map {
+            val key = sourceKey(app, it)
+            val fingerprint = if (it.trackingNumber == null) fingerprintOf("accessibility-pickup", key) else it.fingerprint()
+            Observation(SourceType.ACCESSIBILITY, key, it, at, contentFingerprint = fingerprint)
+        }
+
+    internal fun sourceKey(app: String, fields: CaptureFields): String =
+        fields.trackingNumber?.let { "$app:$it" }
+            ?: "$app:pickup:${fields.pickupCode}:${fields.pickupStation.orEmpty()}"
+
+    private fun withoutRecommendations(node: ScreenNode): ScreenNode? {
+        if (recommendation.matches(node.text.lineSequence().first().trim())) return null
+        val children = node.children.takeWhile { !recommendation.matches(it.text.lineSequence().first().trim()) }
+        if (children.isEmpty() && node.text.lineSequence().any { recommendation.matches(it.trim()) }) {
+            return node.copy(text = node.text.lineSequence().takeWhile { !recommendation.matches(it.trim()) }.joinToString("\n"))
+        }
+        return node.copy(children = children.mapNotNull(::withoutRecommendations))
+    }
+
+    private fun detailScope(node: ScreenNode): ScreenNode? {
+        val leaves = node.children.filter { it.children.isEmpty() && !it.isCollectionItem }
+        if ((listOf(node.text) + leaves.map { it.text }).any { value ->
+                value.lineSequence().any { it.trim() in detailHeadings }
+            }) return node
+        return node.children.mapNotNull(::detailScope).singleOrNull()
+    }
+
+    private fun containsCardBoundary(node: ScreenNode): Boolean =
+        node.isCollection || node.isCollectionItem || node.children.any(::containsCardBoundary)
+
+    private fun cards(
+        node: ScreenNode, detail: Boolean, canInferCard: Boolean, allowInferenceHere: Boolean = true
+    ): List<CaptureFields> {
+        if (node.isCollection) return node.children.flatMap { child ->
+            if (child.isCollection) cards(child, detail = false, canInferCard = canInferCard)
+            else if (child.children.any(::containsCardBoundary)) cards(child, detail = false, canInferCard = canInferCard)
+            else listOfNotNull(fields(child))
+        }
+        val childrenWithBoundaries = node.children.filter(::containsCardBoundary)
+        if (childrenWithBoundaries.isNotEmpty()) {
+            return childrenWithBoundaries.flatMap { cards(it, detail = false, canInferCard = canInferCard) }
+        }
+        if (node.isCollectionItem) return listOfNotNull(fields(node))
+
+        val independent = node.children.filter { child ->
+            val structured = child.children.isNotEmpty() || '\n' in child.text.trim()
+            structured && (child.text.lineSequence().first().trim() in cardHeadings ||
+                labeledTitle.containsMatchIn(child.visibleText()))
+        }
+        if (detail) {
+            val main = node.copy(children = node.children - independent.toSet())
+            val result = fields(main)
+            if (result != null) return listOf(result)
+            // An order card can contain its own credential but cannot lend fields to a sibling detail.
+            return independent.filter { it.text.lineSequence().first().trim() in cardHeadings }
+                .mapNotNull(::fields)
+        }
+        if (canInferCard && allowInferenceHere && !detail) {
+            val direct = node.copy(children = node.children.filter { it.children.isEmpty() })
+            if (pickupState.containsMatchIn(direct.visibleText())) {
+                fields(direct)?.takeIf { it.pickupStation != null }?.let { return listOf(it) }
+            }
+        }
+        return node.children.flatMap { cards(it, detail = false, canInferCard = canInferCard) }
+    }
+
+    // Blank lines preserve subtree boundaries. Only one node or adjacent leaf siblings
+    // of the same container may supply the label and its value.
     private fun ScreenNode.pairingText(): String = buildString {
         if (text.isNotBlank()) appendLine(text)
         for (child in children) {
@@ -64,6 +135,35 @@ object ScreenTextLogisticsExtractor {
                 appendLine()
             }
         }
+    }
+
+    private fun pickupCodes(node: ScreenNode): Set<String> {
+        val lines = node.pairingText().lineSequence().map { normalizeRuleLiteral(it).trim() }.toList()
+        val credentials = lines.flatMapIndexed { index, line ->
+            if (sensitive.containsMatchIn(line)) {
+                SmsPickupParser.notificationCredentials("$line ${lines.getOrNull(index + 1).orEmpty()}")
+            } else emptyList()
+        }.toSet()
+        return lines.flatMapIndexed { index, line ->
+            val next = lines.getOrNull(index + 1).orEmpty()
+            if (sensitive.containsMatchIn(line) || TRUNCATED_TEXT_BOUNDARY in line) return@flatMapIndexed emptyList()
+            val input = if (labelOnly.matches(line)) {
+                val following = lines.getOrNull(index + 2).orEmpty()
+                if (!valueOnly.matches(next) || CarrierDetector.hasUnclearNumberEnd(following, 0)) {
+                    return@flatMapIndexed emptyList()
+                }
+                "$line $next"
+            } else {
+                if (!inline.containsMatchIn(line) || CarrierDetector.hasUnclearNumberEnd(next, 0)) {
+                    return@flatMapIndexed emptyList()
+                }
+                line
+            }
+            inline.findAll(input).mapNotNull { label ->
+                val explicit = input.substring(label.range.first).trimStart('，', ',', '。', '；', ';', '：', ':', ' ', '\t')
+                SmsPickupParser.boundScreenPickupCode(explicit, credentials)
+            }.toList()
+        }.toSet()
     }
 
     private fun namedNumbers(node: ScreenNode): List<Pair<Carrier, String>> {
@@ -95,141 +195,35 @@ object ScreenTextLogisticsExtractor {
         }.distinct()
     }
 
-    private fun candidateCount(node: ScreenNode, text: String = node.visibleText()): Int {
-        val labeled = CarrierDetector.labeledNumbers(text).toSet()
-        return labeledNumber.findAll(text).count() + namedNumbers(node).count { it.second !in labeled }
-    }
-
-    private fun statusOf(line: String): LogisticsStatus =
-        logisticsStatus(line).takeUnless { it == LogisticsStatus.UNKNOWN }
-            ?: if (transitLine.containsMatchIn(line)) LogisticsStatus.IN_TRANSIT else LogisticsStatus.UNKNOWN
-
-    private fun statusText(text: String): String? = text.lineSequence().map(String::trim)
-        .firstOrNull { it.length <= 100 && statusOf(it) != LogisticsStatus.UNKNOWN }
-
-    private fun cards(
-        node: ScreenNode, detailPage: Boolean, truncated: Boolean, cardContainer: Boolean = false
-    ): List<CaptureFields> {
+    private fun fields(node: ScreenNode): CaptureFields? {
+        val code = pickupCodes(node).singleOrNull() ?: return null
         val text = node.visibleText()
-        val numberCount = candidateCount(node, text)
-        if (numberCount == 0) return emptyList()
-        if (numberCount != 1 || node.isCollection) {
-            val numberBranches = node.children.filter { candidateCount(it) > 0 }
-            // Infer a card boundary only when multiple siblings each have a number and status.
-            val structuredCards = numberBranches.filter {
-                it.children.size >= 3 && statusText(it.visibleText()) != null
+        val lines = text.lineSequence().map { normalizeRuleLiteral(it).trim() }.toList()
+        val named = namedNumbers(node)
+        val number = (CarrierDetector.labeledNumbers(node.pairingText()) + named.map { it.second })
+            .filter(CarrierDetector::isImportWaybill).distinct().singleOrNull()
+        val carrier = named.singleOrNull { it.second == number }?.first ?: CarrierDetector.carrierIn(text)
+        val stationCandidates = lines.mapNotNull { line ->
+            when {
+                sensitive.containsMatchIn(line) || TRUNCATED_TEXT_BOUNDARY in line -> null
+                stationLabel.containsMatchIn(line) -> StationSanitizer.clean(line, code)
+                ('|' in line || '｜' in line || stationName.matches(line)) ->
+                    StationSanitizer.clean(line, code)?.takeIf(StationSanitizer::hasStationEvidence)
+                else -> null
             }
-            return numberBranches.flatMap {
-                cards(it, detailPage = false, truncated = truncated,
-                    cardContainer = node.isCollection || (!truncated && structuredCards.size > 1 && it in structuredCards))
-            }
-        }
-        val hasCardBoundary = node.isCollectionItem || cardContainer
-        val fieldsByChild = node.children.map { it to it.visibleText() }.filter { (child, childText) ->
-            candidateCount(child, childText) > 0 || labeledTitle.containsMatchIn(childText) ||
-                statusText(childText) != null || CarrierDetector.carrierIn(childText) != null
-        }
-        val collectionItems = fieldsByChild.filter { (child, childText) -> child.isCollectionItem && candidateCount(child, childText) > 0 }
-        if (collectionItems.isNotEmpty()) {
-            return collectionItems.flatMap { (child, _) -> cards(child, detailPage, truncated) }
-        }
-        if (hasCardBoundary) return fields(text, namedNumbers(node))
-        if (detailPage) {
-            val kept = detailBlock(node)
-            val primary = primaryLogisticsBlock(kept)
-            return fields(primary.visibleText(), namedNumbers(primary), pickupText = kept.visibleText())
-        }
-        // Structured siblings can be partial cards. Keep their fields inside their own subtrees.
-        val separateCards = fieldsByChild.size > 1 && fieldsByChild.any { (child, childText) ->
-            child.isCollectionItem || child.children.isNotEmpty() || child.text.trim().lineSequence().count() > 1 ||
-                (labeledTitle.containsMatchIn(childText) && statusText(childText) != null)
-        }
-        if (separateCards) {
-            return fieldsByChild.flatMap { (child, _) -> cards(child, detailPage = false, truncated = truncated) }
-        }
-        if (labeledNumber.containsMatchIn(node.text)) return fields(node.text)
-        if (!truncated && node.children.isEmpty()) return fields(text, namedNumbers(node))
-        return fieldsByChild.flatMap { (child, _) -> cards(child, detailPage = false, truncated = truncated) }
-    }
-
-    private fun withoutRecommendations(node: ScreenNode): ScreenNode {
-        if (node.isCollection || node.isCollectionItem) return node
-        val children = node.children
-        val hasOwnLogistics = children.any {
-            val text = it.visibleText()
-            namedNumbers(it).isNotEmpty() && statusText(text) != null &&
-                !labeledTitle.containsMatchIn(text) && !recommendationHeading.matches(it.text.trim())
-        }
-        return node.copy(children = children.takeWhile { !recommendationHeading.matches(it.text.trim()) }
-            .filterNot { child ->
-                recommendationHeading.matches(child.children.firstOrNull()?.text.orEmpty().trim()) ||
-                    (hasOwnLogistics && !child.isCollectionItem && !child.isCollection &&
-                        labeledTitle.containsMatchIn(child.visibleText()) &&
-                        statusText(child.visibleText()) != null)
-            }.map(::withoutRecommendations))
-    }
-
-    private fun primaryLogisticsBlock(node: ScreenNode): ScreenNode {
-        val child = node.children.singleOrNull {
-            namedNumbers(it).isNotEmpty() && statusText(it.visibleText()) != null
-        }
-        return if (child == null) node else primaryLogisticsBlock(child)
-    }
-
-    private fun detailBlock(node: ScreenNode): ScreenNode {
-         return node.copy(children = node.children.filterNot { isExcludedRecommendation(it, it.visibleText()) }
-            .map(::detailBlockWithoutRecommendations))
-    }
-
-    private fun detailBlockWithoutRecommendations(node: ScreenNode): ScreenNode =
-        node.copy(children = node.children.filterNot { isExcludedRecommendation(it, it.visibleText()) }
-            .map(::detailBlockWithoutRecommendations))
-
-    private fun isExcludedRecommendation(child: ScreenNode, childText: String): Boolean {
-        if (candidateCount(child, childText) > 0) return false
-        if (child.isCollectionItem) return true
-        val structured = child.children.isNotEmpty() || child.text.trim().lineSequence().count() > 1
-        return structured && labeledTitle.containsMatchIn(childText) &&
-            (statusText(childText) != null || CarrierDetector.carrierIn(childText) != null ||
-                childText.lineSequence().any { CarrierDetector.explicitCarrier(it) != null })
-    }
-
-    private fun fields(
-        text: String, names: List<Pair<Carrier, String>> = emptyList(), pickupText: String = text
-    ): List<CaptureFields> {
-        val named = names.singleOrNull()
-        val number = (named?.second ?: CarrierDetector.labeledNumbers(text).singleOrNull())
-            ?.takeIf(CarrierDetector::isImportWaybill) ?: return emptyList()
-        val carrier = named?.first ?: CarrierDetector.carrierIn(text)
-        val pickup = pickupText.lineSequence().takeWhile { !recommendationHeading.matches(it.trim()) }
-            .map(String::trim).toList()
-        val credentials = pickup.flatMap(SmsPickupParser::notificationCredentials).toSet()
-        fun codesFrom(line: String) =
-            SmsPickupParser.parseNotificationField("快递 $line", emptyList(), credentials).mapNotNull { it.pickupCode }
-        val codes = pickup.flatMap { line ->
-            if (!line.contains("取件码") && !line.contains("取货码") && !line.contains("提件码")) emptyList()
-            else codesFrom(line)
-        }.toSet()
-        val splitCode = pickup.zipWithNext().mapNotNull { (label, value) ->
-            if (label.trimEnd('：', ':') in setOf("取件码", "取货码", "提件码")) {
-                codesFrom("$label $value").singleOrNull()
-            } else null
-        }
-        val code = (codes + splitCode).singleOrNull()
-        val station = if (code != null) pickup.asSequence()
-            .filter { it.contains('｜') || it.contains('|') }
-            .mapNotNull { StationSanitizer.clean(it, code)?.takeIf(StationSanitizer::hasStationEvidence) }
-            .firstOrNull() ?: SmsPickupParser.parse(pickupText).singleOrNull { it.pickupCode == code }?.pickupStation
-        else null
-        val statusText = statusText(text)
-        val status = statusText?.let(::statusOf)
-            ?: if (code != null) LogisticsStatus.ARRIVED_STATION else LogisticsStatus.UNKNOWN
-        // Keep the recognized city and logistics status rather than the raw accessibility line.
-        val city = statusText?.let(ChinaCityLocator::locate)?.name
-        return listOf(CaptureFields(
+        }.distinct()
+        val station = if (stationCandidates.isEmpty()) {
+            SmsPickupParser.parse(text).singleOrNull { it.pickupCode == code }?.pickupStation
+        } else stationCandidates.singleOrNull()
+        val shelf = lines.mapNotNull { shelfLabel.matchEntire(it)?.groupValues?.get(1) }.distinct().singleOrNull()
+        return CaptureFields(
             title = labeledTitle.findAll(text).map { it.groupValues[1] }.toList().singleOrNull(),
-            confirmedCarrierCode = carrier?.name, trackingNumber = number, pickupCode = code, pickupStation = station,
-            status = status, nodeDescription = status.label.takeUnless { status == LogisticsStatus.UNKNOWN }, nodeCity = city
-        ))
+            confirmedCarrierCode = carrier?.name.takeIf { number != null },
+            trackingNumber = number,
+            pickupCode = code,
+            pickupStation = station,
+            pickupShelf = shelf,
+            status = LogisticsStatus.ARRIVED_STATION
+        )
     }
 }

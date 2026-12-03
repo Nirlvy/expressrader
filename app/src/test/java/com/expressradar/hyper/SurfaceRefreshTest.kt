@@ -1,5 +1,6 @@
 package com.expressradar.hyper
 
+import android.app.Application
 import com.expressradar.hyper.widget.WidgetUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -15,7 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 @OptIn(ExperimentalCoroutinesApi::class)
 class SurfaceRefreshTest {
     @Test fun failingNotificationAndWidgetProviderDoNotInterruptLaterRefreshes() = runTest {

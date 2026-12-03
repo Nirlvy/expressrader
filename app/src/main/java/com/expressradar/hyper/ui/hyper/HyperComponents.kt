@@ -110,7 +110,7 @@ fun SmallText(text: String, modifier: Modifier = Modifier) =
 @Composable
 fun SectionTitle(text: String) = Text(text, color = hyper.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
 
-enum class Tab(val label: String) { PARCELS("快递"), LOCATIONS("位置"), CAPTURE("采集") }
+enum class Tab(val label: String) { PICKUPS("取件"), CAPTURE("采集") }
 
 @Composable
 fun rememberDockBackdrop(): Pair<Modifier, Modifier> {
@@ -172,20 +172,10 @@ private fun TabIcon(tab: Tab, color: Color) {
             if (closed) close()
         }
         when (tab) {
-            Tab.PARCELS -> {
+            Tab.PICKUPS -> {
                 drawPath(path(10 to 2, 18 to 6, 18 to 14, 10 to 18, 2 to 14, 2 to 6, closed = true), color, style = stroke)
                 drawPath(path(2 to 6, 10 to 10, 18 to 6), color, style = stroke)
                 drawPath(path(10 to 10, 10 to 18), color, style = stroke)
-            }
-            Tab.LOCATIONS -> {
-                drawPath(Path().apply {
-                    moveTo(10 * u, 18 * u)
-                    cubicTo(7 * u, 15 * u, 3 * u, 11 * u, 3 * u, 8 * u)
-                    cubicTo(3 * u, 0f, 17 * u, 0f, 17 * u, 8 * u)
-                    cubicTo(17 * u, 11 * u, 13 * u, 15 * u, 10 * u, 18 * u)
-                    close()
-                }, color, style = stroke)
-                drawCircle(color, 2 * u, Offset(10 * u, 8 * u), style = stroke)
             }
             Tab.CAPTURE -> {
                 drawPath(path(2 to 7, 2 to 2, 7 to 2), color, style = stroke)

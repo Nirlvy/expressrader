@@ -94,35 +94,69 @@ object SmsPickupParser {
         return value.takeIf { codeToken.matches(it) && it.any(Char::isDigit) }
     }
 
-    fun parseUserImport(raw: String, customRules: List<CustomPickupRule> = emptyList()): List<CaptureFields> {
-        CarrierDetector.detectBareOrPrefixedNumber(raw)?.let { return listOf(it) }
-        val entries = analyze(raw, false, customRules, checkExtraCodeContext = false).fields
-        if (entries.isNotEmpty()) return entries
-        val standalone = Normalizer.normalize(raw.takeIf { it.length <= MAX_TEXT }?.trim() ?: return emptyList(),
-            Normalizer.Form.NFKC)
-        if (standalone.matches(Regex("[A-Z0-9]{10,}", RegexOption.IGNORE_CASE))) return emptyList()
-        return normalizeCode(standalone)?.let {
-            listOf(CaptureFields(pickupCode = it, status = LogisticsStatus.ARRIVED_STATION))
-        }.orEmpty()
+    internal fun standalonePickupCode(raw: String): String? {
+        if (raw.length > MAX_TEXT) return null
+        val value = Normalizer.normalize(raw.trim(), Normalizer.Form.NFKC)
+        if ((value.length >= 10 && value.all(Char::isLetterOrDigit)) || nonPickupNumbers.containsMatchIn(value)) return null
+        return normalizeCode(value)
     }
 
-    internal fun parseAutomaticImport(raw: String, customRules: List<CustomPickupRule> = emptyList()): List<CaptureFields> {
-        val identified = CarrierDetector.detectBareOrPrefixedNumber(raw)
-        if (identified != null && (identified.confirmedCarrierCode != null ||
-                identified.trackingNumber?.let { it.any(Char::isLetter) && CarrierDetector.suggestedCarrier(it) != null } == true)
-        ) return listOf(identified)
-        return parse(raw, customRules = customRules)
-    }
+    fun parseUserImport(raw: String, customRules: List<CustomPickupRule> = emptyList()): List<CaptureFields> =
+        pickupFields(raw, false, customRules, checkExtraCodeContext = false).ifEmpty {
+            standalonePickupCode(raw)?.let {
+                listOf(CaptureFields(pickupCode = it, status = LogisticsStatus.ARRIVED_STATION))
+            }.orEmpty()
+        }
+
+    internal fun parseAutomaticImport(raw: String, customRules: List<CustomPickupRule> = emptyList()): List<CaptureFields> =
+        parse(raw, customRules = customRules)
 
     fun parse(raw: String, wasTruncated: Boolean = false, customRules: List<CustomPickupRule> = emptyList()): List<CaptureFields> =
-        analyze(raw, wasTruncated, customRules).fields
+        pickupFields(raw, wasTruncated, customRules)
 
-    fun diagnose(raw: String, customRules: List<CustomPickupRule> = emptyList()): PickupDiagnosis =
-        analyze(raw, false, customRules)
+    private fun pickupFields(
+        raw: String, wasTruncated: Boolean, customRules: List<CustomPickupRule>, checkExtraCodeContext: Boolean = true
+    ): List<CaptureFields> {
+        val candidates = analyze(raw, wasTruncated, customRules, checkExtraCodeContext = checkExtraCodeContext).fields
+        val pickups = candidates.filter { it.pickupCode != null }
+        val unpairedNumbers = candidates.filter { it.pickupCode == null }.mapNotNull { it.trackingNumber }.toSet()
+        if (pickups.isEmpty() || unpairedNumbers.isEmpty() || wasTruncated || raw.length > MAX_TEXT ||
+            ('\n' !in raw && '\r' !in raw)
+        ) return pickups
+
+        // A complete line can identify its own pickup and waybill. Keep an unpaired
+        // candidate when either field depends on a different line or is ambiguous.
+        val credentials = notificationCredentials(raw)
+        val codes = pickups.map { it.pickupCode }.toSet()
+        val pairs = raw.lineSequence().mapNotNull { line ->
+            analyze(line, false, emptyList(), credentials, checkExtraCodeContext).fields.singleOrNull()?.takeIf {
+                it.pickupCode in codes && it.trackingNumber in unpairedNumbers
+            }
+        }.toList()
+        val unique = pairs.groupBy { it.trackingNumber }
+            .filterValues { group -> group.map { it.pickupCode }.distinct().size == 1 }.values.map { it.first() }
+            .groupBy { it.pickupCode }
+        return pickups.flatMap { pickup -> unique[pickup.pickupCode] ?: listOf(pickup) }
+    }
+
+    fun diagnose(raw: String, customRules: List<CustomPickupRule> = emptyList()): PickupDiagnosis {
+        val result = analyze(raw, false, customRules)
+        val fields = result.fields.filter { it.pickupCode != null }
+        return PickupDiagnosis(fields, result.customRuleNames, result.reason ?: "未识别到取件码".takeIf { fields.isEmpty() })
+    }
 
     internal fun parseNotificationField(
         raw: String, customRules: List<CustomPickupRule>, otherCredentials: Set<String>
     ): List<CaptureFields> = analyze(raw, false, customRules, otherCredentials).fields
+
+    internal fun boundScreenPickupCode(raw: String, credentials: Set<String>): String? {
+        val text = normalizeRuleLiteral(raw)
+        val match = binding.matchAt(text, 0) ?: return null
+        val value = match.groups[2] ?: return null
+        if (extraCode.matchAt(text, match.range.last + 1) != null) return null
+        val safety = CandidateSafety(text, credentialValues(text) + credentials)
+        return safety.code(value.range.first, value.range.last + 1, value.value)
+    }
 
     internal fun notificationCredentials(raw: String): Set<String> =
         credentialValues(normalizeRuleLiteral(raw.take(MAX_TEXT)))
@@ -164,7 +198,7 @@ object SmsPickupParser {
                 otpCodes.isNotEmpty() || authentication.containsMatchIn(text) -> "已排除验证码或登录凭据"
                 text.isBlank() -> "请输入短信正文"
                 !deliveryContext.containsMatchIn(text) -> "缺少取件语境或有效模板"
-                else -> "缺少边界完整、归属明确的取件码或运单号"
+                else -> "缺少边界完整、归属明确的取件码"
             }
             return PickupDiagnosis(emptyList(), emptyList(), reason)
         }

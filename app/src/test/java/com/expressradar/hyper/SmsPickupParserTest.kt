@@ -112,10 +112,19 @@ class SmsPickupParserTest {
         val fields = SmsPickupParser.parse(
             "取件码 000623、000624，运单号 SF0000123456789，运单号 JD0000123456789，派送中"
         )
-        assertEquals(4, fields.size)
+        assertEquals(2, fields.size)
         assertTrue(fields.none { it.pickupCode != null && it.trackingNumber != null })
         assertTrue(SmsPickupParser.parse("【兔喜】6-2-3012 取件，运单号 JD0000123456789")
             .none { it.pickupCode != null && it.trackingNumber != null })
+    }
+
+    @Test fun preservesClearlyPairedWaybillsOnIndependentPickupLines() {
+        val text = "取件码 001234，运单号 SF1490827361542\n取件码 001234，运单号 YT0000001234567"
+        val expected = listOf("SF1490827361542", "YT0000001234567")
+        assertEquals(expected, SmsPickupParser.parse(text).map { it.trackingNumber })
+        assertEquals(expected, SmsPickupParser.parseUserImport(text).map { it.trackingNumber })
+        val ambiguous = "取件码 001234、009876\n运单号 SF1490827361542，运单号 YT0000001234567"
+        assertTrue(SmsPickupParser.parse(ambiguous).all { it.trackingNumber == null })
     }
 
     @Test fun chineseTemplates() {
@@ -147,7 +156,7 @@ class SmsPickupParserTest {
             "【顺丰速运】运单号：SF0000123456789，取件码：0123、4-2-5678，驿站：青禾店；电话：13800138000"
         )
         assertEquals(setOf("0123", "4-2-5678"), items.mapNotNull { it.pickupCode }.toSet())
-        assertEquals(3, items.size)
+        assertEquals(2, items.size)
         assertTrue(items.none { it.pickupCode != null && it.trackingNumber != null })
         assertTrue(SmsPickupParser.parse("驿站取件码：012345678901234567890").isEmpty())
         assertTrue(SmsPickupParser.parse("驿站取件码：012345****").isEmpty())

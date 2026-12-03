@@ -40,22 +40,9 @@ interface ParcelDao {
     suspend fun snapshot(): List<ParcelWithNodes>
 
     @Query("""
-        SELECT p.parcelId, p.pickupCode, p.pickupStation, p.pickupShelf, p.logisticsStatus, p.pickupRevision,
-            p.userPickupState = 'WAITING_PICKUP' AS isPickup,
-            CASE WHEN p.userPickupState = 'NOT_APPLICABLE' THEN (
-                SELECT city FROM tracking_nodes WHERE parcelId = p.parcelId
-                ORDER BY eventAt DESC, id DESC LIMIT 1
-            ) END AS latestCity
-        FROM parcels p
-        WHERE p.parcelId IN (
-            SELECT parcelId FROM parcels WHERE NOT isDemo AND pickupCode IS NOT NULL
-            AND userPickupState = 'WAITING_PICKUP' ORDER BY pickupEvidenceAt DESC, updatedAt DESC, parcelId LIMIT 2
-        ) OR p.parcelId = (
-            SELECT parcelId FROM parcels WHERE NOT isDemo AND userPickupState = 'NOT_APPLICABLE'
-            AND logisticsStatus NOT IN ('UNKNOWN', 'SIGNED') ORDER BY updatedAt DESC, parcelId LIMIT 1
-        )
-        ORDER BY isPickup DESC, CASE WHEN p.userPickupState = 'WAITING_PICKUP' THEN p.pickupEvidenceAt END DESC,
-            p.updatedAt DESC, p.parcelId
+        SELECT parcelId, pickupCode, pickupStation, pickupShelf, pickupRevision FROM parcels
+        WHERE NOT isDemo AND userPickupState = 'WAITING_PICKUP' AND pickupCode IS NOT NULL
+        ORDER BY pickupEvidenceAt DESC, updatedAt DESC, parcelId LIMIT 2
     """)
     fun observeWidgetParcels(): Flow<List<WidgetParcel>>
 
@@ -81,6 +68,9 @@ interface ParcelDao {
         WHERE sourceType = 'SMS' AND sourceKey IN (:keys) AND contentFingerprint IN (:fingerprints)
     """)
     suspend fun smsEvents(keys: List<String>, fingerprints: List<String>): List<CaptureEventEntity>
+
+    @Query("SELECT * FROM capture_events WHERE sourceType = :type AND sourceKey = :key")
+    suspend fun sourceEvents(type: SourceType, key: String): List<CaptureEventEntity>
 
     @Query("""
         SELECT EXISTS (SELECT 1 FROM capture_events WHERE parcelId = :parcelId AND eventAt >= :at
@@ -142,17 +132,6 @@ interface ParcelDao {
     @Query("UPDATE OR IGNORE tracking_nodes SET parcelId = :kept WHERE parcelId = :removed")
     suspend fun moveNodes(removed: String, kept: String)
 
-    @Query("""
-        UPDATE parcels SET confirmedCarrierCode = :carrier, updatedAt = :now
-        WHERE parcelId = :id AND normalizedTrackingNumber = :number AND NOT isDemo
-        AND NOT EXISTS (
-            SELECT 1 FROM parcels AS other WHERE NOT other.isDemo
-            AND other.parcelId != :id AND other.normalizedTrackingNumber = :number
-            AND other.confirmedCarrierCode = :carrier
-        )
-    """)
-    suspend fun updateCarrier(id: String, number: String, carrier: String?, now: Long): Int
-
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEvent(event: CaptureEventEntity): Long
 
@@ -167,9 +146,6 @@ interface ParcelDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertNode(node: TrackingNodeEntity): Long
-
-    @Query("SELECT EXISTS(SELECT 1 FROM tracking_nodes WHERE parcelId = :parcelId AND eventAt = :time AND status = :status)")
-    suspend fun hasTrackingNode(parcelId: String, time: Long, status: LogisticsStatus): Boolean
 
     @Query("""
         UPDATE parcels SET userPickupState = 'PICKED_UP', pickupRevision = pickupRevision + 1, updatedAt = :now

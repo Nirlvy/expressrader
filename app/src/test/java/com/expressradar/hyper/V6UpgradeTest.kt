@@ -1,6 +1,5 @@
 package com.expressradar.hyper
 
-import com.expressradar.hyper.tracking.WebAccount
 
 import android.app.Application
 import android.content.Context
@@ -81,8 +80,13 @@ class V6UpgradeTest {
         prefs.setSmsHistoryDays(14)
         prefs.setPhone("0051")
         prefs.editCustomRules { listOf(rule) }
-        val session = longPreferencesKey("cookie_session_version")
         val retired = mutablePreferencesOf(
+            longPreferencesKey("cookie_session_version") to 17L,
+            booleanPreferencesKey("cainiao_cookie_saved") to true,
+            booleanPreferencesKey("cainiao_cookie_needs_verification") to true,
+            longPreferencesKey("cainiao_account_generation") to 4L,
+            booleanPreferencesKey("jd_cookie_saved") to true,
+            longPreferencesKey("pdd_account_generation") to 13L,
             booleanPreferencesKey("kuaidi_cookie_saved") to true,
             booleanPreferencesKey("cookie_needs_verification") to true,
             stringPreferencesKey("cookie_verification_parcel_id") to "existing",
@@ -92,11 +96,11 @@ class V6UpgradeTest {
             longPreferencesKey("cookie_parcel.first") to 11L,
             longPreferencesKey("cookie_parcel.second") to 12L
         ).asMap()
+        val v8Marker = booleanPreferencesKey("v8_ledger_upgrade_done")
         store.edit {
             it.remove(marker)
-            it[session] = 17L
-            it[booleanPreferencesKey("cainiao_cookie_saved")] = true
-            it[booleanPreferencesKey("cainiao_cookie_needs_verification")] = true
+            it[v8Marker] = true
+            for (switch in CaptureSwitch.entries) it[booleanPreferencesKey(switch.key)] = true
         }
         val expected = store.data.first().asMap().mapKeys { it.key.name } + (marker.name to true)
         store.edit {
@@ -111,7 +115,12 @@ class V6UpgradeTest {
             V3MigrationFixture.seed(oldDatabase.openHelper.writableDatabase)
             val history = ExpressRepository(oldDatabase).snapshot()
             val captures = oldDatabase.parcels().eventCount()
-            repeat(2) { prefs.completeV6Upgrade() }
+            repeat(2) {
+                prefs.completeV6Upgrade()
+                prefs.completeV8Upgrade()
+                prefs.completePickupOnlyUpgrade()
+                prefs.completeV8LedgerUpgrade { fail("V8 ledger marker must survive") }
+            }
             assertEquals(history, ExpressRepository(oldDatabase).snapshot())
             assertEquals(captures, oldDatabase.parcels().eventCount())
         } finally {
@@ -119,33 +128,9 @@ class V6UpgradeTest {
         }
         assertEquals(expected, store.data.first().asMap().mapKeys { it.key.name })
         assertEquals(before, prefs.current())
-        assertTrue(before.cainiaoCookieSaved)
-        assertTrue(before.cainiaoNeedsVerification)
-        assertEquals(17L, before.cookieSessionVersion)
         assertEquals(14, before.smsHistoryDays)
         assertEquals("0051", before.phoneLastFour)
         assertEquals(listOf(rule), before.customRules)
     }
 
-    @Test
-    @Config(application = Application::class)
-    fun lateAccountCallbacksCannotRestoreClearedSessionOrInvalidateNewLogin() = runBlocking {
-        val prefs = UserPrefsRepository(RuntimeEnvironment.getApplication())
-        val account = WebAccount.CAINIAO
-        val opened = prefs.current()
-        prefs.clearWebAccounts()
-        assertFalse(prefs.setWebAccountSaved(account, opened.cookieSessionVersion, opened.cainiaoAccountGeneration))
-        assertFalse(prefs.current().cainiaoCookieSaved)
-        val current = prefs.current()
-        assertTrue(prefs.setWebAccountSaved(account, current.cookieSessionVersion, current.cainiaoAccountGeneration))
-        prefs.markWebAccountLoggedOut(account, opened.cookieSessionVersion, opened.cainiaoAccountGeneration)
-        assertFalse(prefs.current().cainiaoNeedsVerification)
-        val generation = requireNotNull(
-            prefs.markWebAccountLoggedOut(account, current.cookieSessionVersion, current.cainiaoAccountGeneration)
-        )
-        assertTrue(prefs.current().cainiaoNeedsVerification)
-        assertFalse(prefs.setWebAccountSaved(account, current.cookieSessionVersion, current.cainiaoAccountGeneration))
-        assertTrue(prefs.setWebAccountSaved(account, current.cookieSessionVersion, generation))
-        assertFalse(prefs.current().cainiaoNeedsVerification)
-    }
 }

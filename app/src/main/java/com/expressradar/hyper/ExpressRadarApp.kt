@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Context
 import android.util.Log
 import android.os.SystemClock
-import androidx.compose.runtime.mutableStateOf
 import androidx.room.Room
 import androidx.work.WorkManager
 import androidx.work.await
@@ -51,7 +50,6 @@ val Context.radar: RadarContainer get() = (applicationContext as ExpressRadarApp
 class RadarContainer(private val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val prefs = UserPrefsRepository(context)
-    internal val clearingWebCookies = mutableStateOf(false)
     internal val clipboardImports = ClipboardImportSession()
     internal val notificationInstances by lazy { NotificationInstances(NotificationSessionStore(context)) }
     val notifications = HyperFocusNotificationManager(context)
@@ -62,6 +60,7 @@ class RadarContainer(private val context: Context) {
     private val initialized = scope.async {
         prefs.completeV3Upgrade {}
         prefs.completeV8Upgrade()
+        prefs.completePickupOnlyUpgrade()
         prefs.completeV8LedgerUpgrade { repository.deduplicateExistingWaitingParcels() }
     }
     private val scanner = SmsInboxScanner(context)

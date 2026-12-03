@@ -9,7 +9,6 @@ import com.expressradar.hyper.data.local.CaptureSwitch
 import com.expressradar.hyper.data.local.UserPreferences
 import com.expressradar.hyper.data.local.smsHistoryCutoff
 import com.expressradar.hyper.radar
-import com.expressradar.hyper.tracking.SingleFlight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive

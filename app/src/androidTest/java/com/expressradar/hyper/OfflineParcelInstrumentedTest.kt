@@ -65,22 +65,13 @@ class OfflineParcelInstrumentedTest {
         }
     }
 
-    @Test fun waybillOnlyAndLegacySmsReplayRoundTripThroughRoom(): Unit = runBlocking {
+    @Test fun waybillOnlyIsIgnoredAndLegacySmsReplaysWithoutRevival(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, ExpressDatabase::class.java).build()
         try {
             val repository = ExpressRepository(db)
-            val bare = SmsPickupParser.parseUserImport("78392018472910").single()
-            repository.capture(listOf(
-                Observation(SourceType.MANUAL, "manual-waybill", bare, 110),
-                Observation(SourceType.CLIPBOARD, "clipboard-waybill", bare, 120)
-            ))
-            val rows = repository.snapshot().map { it.parcel }
-            assertEquals(1, rows.size)
-            assertTrue(rows.all {
-                it.confirmedCarrierCode == null && it.logisticsStatus == LogisticsStatus.UNKNOWN &&
-                    it.userPickupState == UserPickupState.NOT_APPLICABLE
-            })
+            assertTrue(SmsPickupParser.parseUserImport("78392018472910").isEmpty())
+            assertTrue(repository.snapshot().isEmpty())
 
             val at = 130L
             val body = "驿站：东门，取件码000623，提件码【3-2-1847】"
@@ -92,7 +83,7 @@ class OfflineParcelInstrumentedTest {
             assertTrue(repository.markPickedUp(original.parcelId, UserPickupState.WAITING_PICKUP, requireNotNull(repository.find(original.parcelId)).pickupRevision))
             assertEquals(2, smsObservations("fixture", body, at).size)
             assertEquals(0, repository.capture(smsObservations("fixture", body, at)))
-            assertEquals(2, repository.snapshot().size)
+            assertEquals(1, repository.snapshot().size)
             assertEquals(UserPickupState.PICKED_UP, repository.find(original.parcelId)?.userPickupState)
         } finally {
             db.close()

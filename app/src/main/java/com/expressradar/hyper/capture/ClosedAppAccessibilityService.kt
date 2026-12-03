@@ -9,8 +9,6 @@ import android.widget.Toast
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.expressradar.hyper.data.local.CaptureSwitch
-import com.expressradar.hyper.data.local.SourceType
-import com.expressradar.hyper.data.repository.Observation
 import com.expressradar.hyper.data.repository.CaptureOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,18 +54,17 @@ class ClosedAppAccessibilityService : AccessibilityService() {
                 matchingActiveRoot(rootInActiveWindow, app, windowId) != null
         }
         if (!isCurrent()) return
-        val fields = snapshot.root?.let { ScreenTextLogisticsExtractor.extract(app, it, snapshot.truncated) }.orEmpty()
         val now = System.currentTimeMillis()
+        val observations = snapshot.root?.let {
+            ScreenTextLogisticsExtractor.observations(app, it, snapshot.truncated, now)
+        }.orEmpty()
         radar.prepareDatabase()
-        val outcome = radar.repository.captureOutcome(fields.map {
-            Observation(SourceType.ACCESSIBILITY, "$app:${it.trackingNumber}", it, now)
-        }, beforeWrite = ::isCurrent)
-        val carrier = fields.singleOrNull()?.let { Carrier.fromCode(it.confirmedCarrierCode) }?.label
+        val outcome = radar.repository.captureOutcome(observations, beforeWrite = ::isCurrent)
         if (outcome.insertedParcels > 0 || outcome.updatedParcels > 0) radar.refresh()
         if (isCurrent()) diagnostics.value = AccessibilityCapture(now, snapshot.nodeCount, outcome.matchedParcelIds.size,
             outcome.insertedParcels, outcome.updatedParcels)
         withContext(Dispatchers.Main) {
-            feedback.message(outcome, carrier, SystemClock.elapsedRealtime())?.let {
+            feedback.message(outcome, SystemClock.elapsedRealtime())?.let {
                 Toast.makeText(applicationContext, it, Toast.LENGTH_SHORT).show()
             }
         }
@@ -89,14 +86,14 @@ class ClosedAppAccessibilityService : AccessibilityService() {
 internal class CaptureFeedback {
     private val lastShown = mutableMapOf<String, Long>()
 
-    fun message(outcome: CaptureOutcome, carrier: String?, now: Long): String? {
+    fun message(outcome: CaptureOutcome, now: Long): String? {
         lastShown.entries.removeAll { now - it.value >= 15_000L }
         val ready = outcome.matchedParcelIds.filterNot(lastShown::containsKey)
         if (ready.isEmpty()) return null
         ready.forEach { lastShown[it] = now }
         return if (outcome.insertedParcels > 0 || outcome.updatedParcels > 0) {
-            if (carrier == null) "速递雷达：已捕获包裹" else "速递雷达：已捕获${carrier}快递"
-        } else "该快递已经保存过"
+            "速递雷达：已捕获取件码"
+        } else "该取件码已经保存过"
     }
 }
 
@@ -146,7 +143,8 @@ internal data class AccessibilityTreeSnapshot(val root: ScreenNode?, val truncat
                             break
                         }
                         nodeCount++
-                        if (eligible(child)) visit(child, depth + 1, childRegion)?.let { add(it) }
+                        val snapshot = if (eligible(child)) visit(child, depth + 1, childRegion) else null
+                        add(snapshot ?: ScreenNode())
                     }
                 }
                 if (!visible && children.isEmpty()) return null

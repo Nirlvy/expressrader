@@ -1,6 +1,5 @@
 package com.expressradar.hyper
 
-import com.expressradar.hyper.tracking.WebAccount
 
 import android.Manifest
 import android.app.Notification
@@ -152,20 +151,16 @@ class SmsCaptureIntegrationTest {
         assertEquals("101002", radar.repository.snapshot().single().parcel.pickupCode)
     }
 
-    @Test fun smsOnlyRescanLeavesTrackingSessionUntouchedAndWiderWindowRestoresPrunedCode() = runBlocking {
+    @Test fun widerWindowRestoresPrunedCode() = runBlocking {
         val radar = context.container
         shadowOf(context).grantPermissions(Manifest.permission.READ_SMS)
         radar.prefs.set(CaptureSwitch.HISTORY_SMS, true)
         radar.prefs.setSmsHistoryDays(2)
-        radar.prefs.clearWebAccounts()
-        val session = radar.prefs.current()
-        assertTrue(radar.prefs.setWebAccountSaved(WebAccount.CAINIAO, session.cookieSessionVersion, session.cainiaoAccountGeneration))
         val recent = System.currentTimeMillis() - DAY
         val old = recent - 20 * DAY
         val oldBody = "取件码 101003"
         val oldSms = smsObservations(sender, oldBody, old)
-        radar.repository.capture(oldSms + Observation(SourceType.MANUAL, "lookup-fixture",
-            CaptureFields(trackingNumber = "YT0000001234567"), recent))
+        radar.repository.capture(oldSms)
         assertEquals(1, radar.repository.pruneExpiredSmsWaitingParcels(recent - DAY).deletedParcels)
         ShadowContentResolver.registerProviderInternal("sms", InboxProvider { columns, cutoff ->
             MatrixCursor(columns).apply {
@@ -177,19 +172,14 @@ class SmsCaptureIntegrationTest {
         assertEquals(ScanResult.Done(1, 1, 1, 1, false), radar.rescanSmsHistory())
         val parcels = radar.repository.snapshot().map { it.parcel }
         assertEquals(old, parcels.single { it.pickupCode == "101003" }.pickupEvidenceAt)
-        assertEquals(LookupState.NEVER, parcels.single { it.normalizedTrackingNumber != null }.lookupState)
-        assertFalse(radar.prefs.current().cainiaoNeedsVerification)
     }
 
-    @Test fun homeRefreshScansSmsWhileCainiaoSessionNeedsVerification() = runBlocking {
+    @Test fun homeRefreshScansSmsBesideAnExistingNotification() = runBlocking {
         val radar = context.container
         radar.prepareDatabase()
         shadowOf(context).grantPermissions(Manifest.permission.READ_SMS)
         radar.prefs.set(CaptureSwitch.HISTORY_SMS, true)
-        val session = radar.prefs.current()
-        radar.prefs.setWebAccountSaved(WebAccount.CAINIAO, session.cookieSessionVersion, session.cainiaoAccountGeneration)
         val at = System.currentTimeMillis()
-        radar.prefs.markWebAccountLoggedOut(WebAccount.CAINIAO, session.cookieSessionVersion, session.cainiaoAccountGeneration)
         radar.repository.capture(listOf(Observation(SourceType.NOTIFICATION, "notice",
             CaptureFields(pickupCode = "284817", status = LogisticsStatus.ARRIVED_STATION), at)))
         val sms = "【星河驿站】快递员提醒您，请凭取件码284817到青禾路向南30米1柜智能柜取您的快递"
@@ -199,7 +189,6 @@ class SmsCaptureIntegrationTest {
         assertEquals(ScanResult.Done(1, 1, 1, 1, false), radar.refreshFromHome())
         val parcel = radar.repository.snapshot().single { it.parcel.sourceAppPackage == null && it.parcel.pickupStation != null }.parcel
         assertEquals("青禾路向南30米1柜智能柜", parcel.pickupStation)
-        assertTrue(radar.prefs.current().cainiaoNeedsVerification)
     }
 
     @Test fun homeRefreshExplainsDisabledPermissionAndCountedEnrichment() = runBlocking {
@@ -261,10 +250,7 @@ class SmsCaptureIntegrationTest {
         prefs.set(CaptureSwitch.REALTIME_SMS, true)
         prefs.set(CaptureSwitch.NOTIFICATIONS, true)
         prefs.setPhone("0051")
-        val session = prefs.current()
-        prefs.setWebAccountSaved(WebAccount.CAINIAO, session.cookieSessionVersion, session.cainiaoAccountGeneration)
         val baseline = prefs.current()
-        assertTrue(baseline.cainiaoCookieSaved)
         val rules = List(20) { CustomPickupRule(name = "规则$it", keyword = "快件", codePrefix = "领取凭证：") }
         rules.map { rule -> async { prefs.editCustomRules { it + rule } } }.awaitAll()
         assertEquals(rules.toSet(), prefs.current().customRules.toSet())

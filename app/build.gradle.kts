@@ -54,7 +54,6 @@ dependencies {
     ksp(libs.room.compiler)
     implementation(libs.work)
     implementation(libs.datastore)
-    implementation(libs.okhttp)
     implementation(libs.serialization)
 
     testImplementation(libs.junit)

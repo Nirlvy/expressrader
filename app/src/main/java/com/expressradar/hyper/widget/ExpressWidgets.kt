@@ -17,7 +17,6 @@ import androidx.glance.LocalSize
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
-import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionSendBroadcast
 import androidx.glance.appwidget.action.actionStartActivity
@@ -95,14 +94,12 @@ private fun WidgetContent(layout: WidgetLayout, snapshot: WidgetDataSnapshot) {
         }
         val displayed = snapshot.pickups.take(count)
         displayed.forEach { PickupRow(it, compact) }
-        snapshot.overflowLabel(displayed.size)?.let { label ->
-            Spacer(GlanceModifier.height(3.dp))
+        if (snapshot.pickups.isEmpty()) {
+            Text("暂无待取件", style = TextStyle(color = secondary, fontSize = 13.sp))
+        } else {
+            val label = snapshot.overflowLabel(displayed.size) ?: "共 ${snapshot.totalWaitingCount} 件待取"
             Text(label, GlanceModifier.fillMaxWidth().clickable(openApp),
                 style = TextStyle(color = secondary, fontSize = 11.sp), maxLines = 1)
-        }
-        if (snapshot.pickups.isEmpty() || spacious) {
-            snapshot.transit?.let { TransitRow(it) }
-                ?: if (snapshot.pickups.isEmpty()) Text("暂无待取件", style = TextStyle(color = secondary, fontSize = 13.sp)) else Unit
         }
     }
 }
@@ -115,11 +112,13 @@ private fun PickupRow(parcel: WidgetParcel, compact: Boolean) {
         ParcelActions.markPickedIntent(context, parcel.parcelId, UserPickupState.WAITING_PICKUP, parcel.pickupRevision)
     )
     val details = actionStartActivity(MainActivity.parcelIntent(context, parcel.parcelId))
+    val station = listOfNotNull(parcel.pickupStation, parcel.pickupShelf?.let { "货架 $it" })
+        .joinToString(" · ").ifBlank { "待取件" }
     if (compact) {
         Text(parcel.pickupCode.orEmpty(), GlanceModifier.fillMaxWidth().clickable(details),
             style = TextStyle(color = orange, fontSize = 17.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace),
             maxLines = 1)
-        Text(parcel.pickupStation ?: "待取件", GlanceModifier.fillMaxWidth().clickable(details), style = TextStyle(color = secondary, fontSize = 11.sp), maxLines = 1)
+        Text(station, GlanceModifier.fillMaxWidth().clickable(details), style = TextStyle(color = secondary, fontSize = 11.sp), maxLines = 1)
         Spacer(GlanceModifier.height(3.dp))
         Row {
             WidgetPill("复制", GlanceModifier.clickable(copy))
@@ -131,7 +130,7 @@ private fun PickupRow(parcel: WidgetParcel, compact: Boolean) {
             Column(GlanceModifier.defaultWeight().clickable(details)) {
                 Text(parcel.pickupCode.orEmpty(), style = TextStyle(color = orange, fontSize = 17.sp,
                     fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace), maxLines = 1)
-                Text(listOfNotNull(parcel.pickupStation, parcel.pickupShelf?.let { "货架 $it" }).joinToString(" · ").ifBlank { "待取件" },
+                Text(station,
                     style = TextStyle(color = secondary, fontSize = 11.sp), maxLines = 1)
             }
             WidgetPill("复制", GlanceModifier.clickable(copy))
@@ -145,18 +144,5 @@ private fun PickupRow(parcel: WidgetParcel, compact: Boolean) {
 private fun WidgetPill(label: String, modifier: GlanceModifier) {
     Box(modifier.background(pill).cornerRadius(16.dp).padding(horizontal = 7.dp, vertical = 5.dp)) {
         Text(label, style = TextStyle(color = text, fontSize = 12.sp))
-    }
-}
-
-@Composable
-private fun TransitRow(parcel: WidgetParcel) {
-    val context = LocalContext.current
-    Column(GlanceModifier.fillMaxWidth().clickable(actionStartActivity(MainActivity.parcelIntent(context, parcel.parcelId)))) {
-        Spacer(GlanceModifier.height(4.dp))
-        Text(listOfNotNull(parcel.logisticsStatus.label, parcel.latestCity).joinToString(" · "),
-            style = TextStyle(color = text, fontSize = 13.sp), maxLines = 1)
-        Spacer(GlanceModifier.height(5.dp))
-        LinearProgressIndicator(progress = parcel.logisticsStatus.progress / 5f,
-            modifier = GlanceModifier.fillMaxWidth(), color = blue, backgroundColor = pill)
     }
 }

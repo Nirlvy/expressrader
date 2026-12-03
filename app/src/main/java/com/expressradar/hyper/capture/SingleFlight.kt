@@ -1,4 +1,4 @@
-package com.expressradar.hyper.tracking
+package com.expressradar.hyper.capture
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred

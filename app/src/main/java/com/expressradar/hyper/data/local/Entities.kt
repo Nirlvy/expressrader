@@ -98,9 +98,6 @@ data class WidgetParcel(
     val pickupCode: String?,
     val pickupStation: String?,
     val pickupShelf: String?,
-    val logisticsStatus: LogisticsStatus,
-    val isPickup: Boolean,
-    val latestCity: String?,
     val pickupRevision: Long
 )
 

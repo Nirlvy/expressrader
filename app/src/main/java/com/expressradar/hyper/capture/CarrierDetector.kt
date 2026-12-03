@@ -2,16 +2,16 @@ package com.expressradar.hyper.capture
 
 import java.text.Normalizer
 
-enum class Carrier(val label: String, val aliases: List<String>, val officialUrl: String) {
-    SF("顺丰", listOf("顺丰速运", "顺丰快递", "顺丰", "SF"), "https://www.sf-express.com/chn/sc/waybill"),
-    JD("京东", listOf("京东物流", "京东快递", "京东", "JD"), "https://www.jdl.com/orderSearch/"),
-    ZTO("中通", listOf("中通快递", "中通速递", "中通", "ZTO"), "https://www.zto.com/check"),
-    YTO("圆通", listOf("圆通速递", "圆通快递", "圆通", "YTO"), "https://www.yto.net.cn/ytoExpress/waybill/search/"),
-    YUNDA("韵达", listOf("韵达快递", "韵达速递", "韵达", "YUNDA"), "https://web.yundaex.com/infoInquiry?cid=0&nav_id=262"),
-    JT("极兔", listOf("极兔速递", "极兔快递", "极兔", "J&T", "JT"), "https://www.jtexpress.com.cn/track"),
-    EMS("邮政", listOf("中国邮政快递", "邮政快递包裹", "中国邮政", "邮政速递", "邮政", "EMS"), "https://www.ems.com.cn/queryLogistics?current=0"),
-    CAINIAO("菜鸟速递", listOf("菜鸟速递", "丹鸟", "CAINIAO"), "https://express.cainiao.com/query-mail.html"),
-    STO("申通", listOf("申通快递", "申通速递", "申通", "STO"), "https://wap.sto.cn/Track/Index");
+enum class Carrier(val label: String, val aliases: List<String>) {
+    SF("顺丰", listOf("顺丰速运", "顺丰快递", "顺丰", "SF")),
+    JD("京东", listOf("京东物流", "京东快递", "京东", "JD")),
+    ZTO("中通", listOf("中通快递", "中通速递", "中通", "ZTO")),
+    YTO("圆通", listOf("圆通速递", "圆通快递", "圆通", "YTO")),
+    YUNDA("韵达", listOf("韵达快递", "韵达速递", "韵达", "YUNDA")),
+    JT("极兔", listOf("极兔速递", "极兔快递", "极兔", "J&T", "JT")),
+    EMS("邮政", listOf("中国邮政快递", "邮政快递包裹", "中国邮政", "邮政速递", "邮政", "EMS")),
+    CAINIAO("菜鸟速递", listOf("菜鸟速递", "丹鸟", "CAINIAO")),
+    STO("申通", listOf("申通快递", "申通速递", "申通", "STO"));
 
     companion object {
         fun fromCode(value: String?) = entries.firstOrNull { it.name == value }
@@ -39,23 +39,16 @@ object CarrierDetector {
     private val legacyFollowingMask =
         Regex("""\h*+(?:\R\h*+)?(?:[$LEGACY_MASK_SYMBOLS]{2}|(?:$LEGACY_MASK\h*+)++[0-9]|…|⋯|\.\.+)""")
     private val phone = Regex("1[3-9]\\d{9}")
-    private val importNumber = Regex("[A-Z0-9]{10,24}", RegexOption.IGNORE_CASE)
     private val carrierNames = Carrier.entries.flatMap { it.aliases }
         .sortedByDescending(String::length).joinToString("|", transform = Regex::escape)
     private val namedNumber = Regex(
         "^($carrierNames)(?:[：: \\t]+(?:$NUMBER_LABEL[：: \\t]*)?|(?<=[\\p{IsHan}]))([A-Z0-9]{8,32})$",
         RegexOption.IGNORE_CASE
     )
-    private val labeledImportNumber = Regex("^$NUMBER_LABEL[：: \\t]*([A-Z0-9]{8,32})$", RegexOption.IGNORE_CASE)
-    private val postalNumber = Regex("[A-Z]{2}\\d{9}CN")
     private val calendarTimestamp = Regex("(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])(?:[01]\\d|2[0-3])[0-5]\\d(?:[0-5]\\d)?")
 
     internal fun hasUnclearNumberEnd(input: String, end: Int): Boolean =
         followingMask.matchesAt(input, end) || cutBoundary.matchesAt(input, end)
-
-    internal fun startsWithNumberToken(line: String): Boolean = line.firstOrNull()?.let {
-        it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it in MASK_SYMBOLS || it == '.'
-    } == true
 
     internal fun isImportWaybill(number: String): Boolean {
         if (phone.matches(number) || calendarTimestamp.matches(number)) return false
@@ -72,18 +65,6 @@ object CarrierDetector {
         val carrier = explicitCarrier(match.groupValues[1]) ?: return null
         val number = normalizeNumber(match.groupValues[2])?.takeIf(::isImportWaybill) ?: return null
         return carrier to number
-    }
-
-    fun detectBareOrPrefixedNumber(raw: String): CaptureFields? {
-        if (raw.length > SmsPickupParser.MAX_TEXT) return null
-        val text = Normalizer.normalize(raw.trim(), Normalizer.Form.NFKC)
-        carrierAndNumber(text)?.let { (carrier, number) ->
-            return CaptureFields(trackingNumber = number, confirmedCarrierCode = carrier.name)
-        }
-        val candidate = labeledImportNumber.matchEntire(text)?.groupValues?.get(1)
-            ?: text.takeIf(importNumber::matches) ?: return null
-        val number = normalizeNumber(candidate)?.takeIf(::isImportWaybill) ?: return null
-        return CaptureFields(trackingNumber = number)
     }
 
     fun normalizeNumber(raw: String?): String? {
@@ -122,26 +103,5 @@ object CarrierDetector {
         val brands = Regex("[【\\[]([^】\\]]{1,15})[】\\]]").findAll(text)
             .mapNotNull { explicitCarrier(it.groupValues[1]) }.distinct().toList()
         return brands.singleOrNull()
-    }
-
-    fun suggestedCarrier(number: String?): Carrier? {
-        val normalized = normalizeNumber(number) ?: return null
-        return when {
-            normalized.startsWith("SF") -> Carrier.SF
-            normalized.startsWith("JD") -> Carrier.JD
-            normalized.startsWith("JT") -> Carrier.JT
-            normalized.startsWith("YT") -> Carrier.YTO
-            postalNumber.matches(normalized) -> Carrier.EMS
-            normalized.startsWith("CAINIAO") -> Carrier.CAINIAO
-            normalized.all { it in '0'..'9' } -> when {
-                normalized.length == 14 && normalized.take(2) in setOf("73", "75", "76", "78") -> Carrier.ZTO
-                normalized.length in 13..15 && normalized.take(2) in setOf("43", "46", "31", "38") -> Carrier.YUNDA
-                normalized.length == 15 && normalized.startsWith("77") -> Carrier.STO
-                normalized.length == 13 && normalized.take(2) in setOf("97", "98", "11", "12") -> Carrier.EMS
-                normalized.length in 12..24 && normalized.startsWith("61") -> Carrier.CAINIAO
-                else -> null
-            }
-            else -> null
-        }
     }
 }

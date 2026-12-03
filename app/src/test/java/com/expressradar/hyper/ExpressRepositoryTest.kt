@@ -13,6 +13,8 @@ import com.expressradar.hyper.capture.NotificationInbox
 import com.expressradar.hyper.capture.IncomingNotification
 import com.expressradar.hyper.capture.NotificationInstances
 import com.expressradar.hyper.capture.NotificationSessionStore
+import com.expressradar.hyper.capture.ScreenNode
+import com.expressradar.hyper.capture.ScreenTextLogisticsExtractor
 import com.expressradar.hyper.capture.SmsPickupParser
 import com.expressradar.hyper.capture.StationSanitizer
 import com.expressradar.hyper.capture.fingerprintOf
@@ -21,11 +23,9 @@ import com.expressradar.hyper.data.local.*
 import com.expressradar.hyper.data.repository.ExpressRepository
 import com.expressradar.hyper.data.repository.Observation
 import com.expressradar.hyper.data.repository.PruneResult
-import com.expressradar.hyper.tracking.ParsedWebNode
-import com.expressradar.hyper.ui.ParcelFilter
-import com.expressradar.hyper.ui.homeParcelSection
+import com.expressradar.hyper.ui.pickupParcels
+import com.expressradar.hyper.ui.sameWaitingCode
 import com.expressradar.hyper.ui.stationMapIntent
-import com.expressradar.hyper.ui.partitionTrackParcels
 import com.expressradar.hyper.widget.WidgetDataSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -191,83 +191,7 @@ class ExpressRepositoryTest {
             observation(SourceType.MANUAL, "transit", CaptureFields(status = LogisticsStatus.IN_TRANSIT), 1000L)
         ))
         val widget = repository.widgetParcels.first()
-        assertEquals(listOf("100103", "100102", null), widget.map { it.pickupCode })
-    }
-
-    @Test fun confirmedWebPreviewRechecksPageAndSessionAndImportsOnlySanitizedSnapshot() = runBlocking {
-        val number = "JT5291847362019"
-        val text = "物流详情\n运单号：$number\n承运商：极兔\n2025-12-01 14:00 杭州已签收，取件码009934"
-        val parsed = requireNotNull(com.expressradar.hyper.tracking.WebTrackingPageParser.extractParcelForImport(text))
-        val url = "https://wuliu.taobao.com/logistics/detail.html?fixture=1"
-        val session = com.expressradar.hyper.ui.WebImportSession(2, 3)
-        val preview = com.expressradar.hyper.ui.WebImportPreview(url, 4, session, parsed)
-        assertTrue(repository.snapshot().isEmpty())
-        assertFalse(preview.matches(url, 5, session, number))
-        assertFalse(preview.matches(url, 4, session.copy(version = 3), number))
-        assertFalse(preview.matches(url, 4, session.copy(accountGeneration = 4), number))
-        assertFalse(preview.matches(url, 4, session, "JT5291847362020"))
-        assertFalse(preview.matches("https://main.m.taobao.com/olist/index.html", 4, session, number))
-        assertNull(repository.importWebParcel(parsed) { false })
-        assertTrue(repository.snapshot().isEmpty())
-        assertTrue(preview.matches(url, 4, session, number))
-        val saved = requireNotNull(repository.importWebParcel(preview.parcel) { true })
-        val replay = requireNotNull(repository.importWebParcel(preview.parcel) { true })
-        assertEquals(saved.parcelId, replay.parcelId)
-        assertEquals(1, saved.addedNodes)
-        assertEquals(0, replay.addedNodes)
-        val stored = repository.snapshot().single()
-        assertEquals(saved.parcelId, stored.parcel.parcelId)
-        assertEquals("JT", stored.parcel.confirmedCarrierCode)
-        assertNull(stored.parcel.pickupCode)
-        assertEquals("已签收", stored.nodes.single().description)
-        assertEquals("杭州", stored.nodes.single().city)
-    }
-
-    @Test fun manualWebSyncWritesOnlyTheSelectedUnconfirmedParcelAndRefreshesOnce() = runBlocking {
-        var refreshes = 0
-        repository = ExpressRepository(database, onChanged = { refreshes++ })
-        val number = "JT5291847362019"
-        val fields = CaptureFields(trackingNumber = number)
-        repository.capture(listOf(observation(SourceType.MANUAL, "first", fields)))
-        val existing = repository.snapshot().single().parcel
-        database.parcels().insertParcel(existing.copy(parcelId = "legacy-unconfirmed-duplicate"))
-        val (target, other) = repository.snapshot()
-        val first = ParsedWebNode(200, "time", LogisticsStatus.IN_TRANSIT, "运输中", "上海")
-        val latest = ParsedWebNode(300, "time", LogisticsStatus.DELIVERING, "派送中", "杭州")
-        val sameTime = first.copy(eventAt = latest.eventAt)
-        val nodes = listOf(sameTime, latest, first, first.copy(description = "已到达物流节点"))
-        assertEquals(3, repository.recordManualWebSync(target.parcel.parcelId, number, nodes, latest.status))
-        val after = repository.snapshot().single { it.parcel.parcelId == target.parcel.parcelId }
-        assertEquals(listOf(200L, 300L, 300L), after.chronologicalNodes.map { it.eventAt })
-        assertEquals(LogisticsStatus.DELIVERING, after.parcel.logisticsStatus)
-        assertNull(after.parcel.confirmedCarrierCode)
-        assertTrue(repository.snapshot().single { it.parcel.parcelId == other.parcel.parcelId }.nodes.isEmpty())
-        assertEquals(0, repository.recordManualWebSync(target.parcel.parcelId, number, nodes, latest.status))
-        assertEquals(0, repository.recordManualWebSync(target.parcel.parcelId, number, emptyList(), LogisticsStatus.UNKNOWN))
-        assertEquals(after, repository.snapshot().single { it.parcel.parcelId == target.parcel.parcelId })
-        assertEquals(2, refreshes)
-    }
-
-    @Test fun manualWebSyncKeepsPickupStateAllowsSignedHistoryAndDiscardsStaleCallbacks() = runBlocking {
-        val number = "SF1490827361542"
-        val field = pickup.copy(trackingNumber = number, status = LogisticsStatus.SIGNED)
-        repository.capture(listOf(observation(SourceType.MANUAL, "signed", field, 600)))
-        val id = repository.snapshot().single().parcel.parcelId
-        assertTrue(repository.markPickedUp(id, UserPickupState.WAITING_PICKUP, requireNotNull(repository.find(id)).pickupRevision))
-        val travel = ParsedWebNode(500, "time", LogisticsStatus.IN_TRANSIT, "运输中", "苏州")
-        val signed = ParsedWebNode(600, "time", LogisticsStatus.SIGNED, "已签收", "杭州")
-        assertEquals(1, repository.recordManualWebSync(id, number, listOf(travel, signed), signed.status))
-        val after = repository.snapshot().single()
-        assertEquals(UserPickupState.PICKED_UP, after.parcel.userPickupState)
-        assertEquals(LogisticsStatus.SIGNED, after.parcel.logisticsStatus)
-        assertEquals(listOf(500L, 600L), after.chronologicalNodes.map { it.eventAt })
-        database.parcels().updateParcel(after.parcel.copy(normalizedTrackingNumber = "SF1490827361543"))
-        val staleNode = travel.copy(eventAt = 700)
-        assertNull(repository.recordManualWebSync(id, number, listOf(staleNode), staleNode.status))
-        assertEquals(2, repository.snapshot().single().nodes.size)
-        repository.delete(id)
-        assertNull(repository.recordManualWebSync(id, number, listOf(staleNode), staleNode.status))
-        assertTrue(repository.snapshot().isEmpty())
+        assertEquals(listOf("100103", "100102"), widget.map { it.pickupCode })
     }
 
     @Test fun manualClipboardAndSharedTextCompleteOfflineLifecycle() = runBlocking {
@@ -371,12 +295,12 @@ class ExpressRepositoryTest {
 
     @Test fun conflictingActiveWaybillsDoNotAbsorbUnconfirmedImports() = runBlocking {
         val number = requireNotNull(identified.trackingNumber)
-        val sf = CaptureFields(trackingNumber = number, confirmedCarrierCode = "SF")
+        val sf = pickup.copy(trackingNumber = number, confirmedCarrierCode = "SF")
         val yto = sf.copy(confirmedCarrierCode = "YTO")
         repository.capture(listOf(observation(SourceType.MANUAL, "sf", sf), observation(SourceType.MANUAL, "yto", yto)))
         val original = repository.snapshot().map { it.parcel }.toSet()
         val outcome = repository.captureOutcome(listOf(
-            observation(SourceType.CLIPBOARD, "ambiguous", CaptureFields(trackingNumber = number))
+            observation(SourceType.CLIPBOARD, "ambiguous", pickup.copy(trackingNumber = number))
         ))
         assertEquals(1, outcome.insertedParcels)
         assertTrue(repository.snapshot().map { it.parcel }.containsAll(original))
@@ -425,7 +349,7 @@ class ExpressRepositoryTest {
         assertEquals(UserPickupState.PICKED_UP, repository.find(first)?.userPickupState)
         assertEquals(UserPickupState.WAITING_PICKUP, repository.find(next)?.userPickupState)
         assertEquals(1, rows.single { it.parcel.parcelId == first }.nodes.size)
-        assertEquals(4, database.parcels().eventCount())
+        assertEquals(2, database.parcels().eventCount())
         repository.delete(first)
         assertEquals(0, repository.capture(origin))
         assertNull(repository.find(first))
@@ -433,7 +357,7 @@ class ExpressRepositoryTest {
     }
 
     @Test fun signedAtStationStillRequiresPickupAndDemoIsIsolated() = runBlocking {
-        val signed = identified.copy(pickupCode = null, status = LogisticsStatus.SIGNED)
+        val signed = identified.copy(status = LogisticsStatus.SIGNED)
         repository.capture(listOf(
             observation(SourceType.NOTIFICATION, "signed", signed, 700),
             observation(SourceType.SMS, "arrived", identified, 710),
@@ -442,8 +366,7 @@ class ExpressRepositoryTest {
         val real = repository.snapshot().single { !it.parcel.isDemo }
         assertEquals(LogisticsStatus.SIGNED, real.parcel.logisticsStatus)
         assertEquals(UserPickupState.WAITING_PICKUP, real.parcel.userPickupState)
-        assertEquals(ParcelFilter.PICKUP, homeParcelSection(real.parcel))
-        assertTrue(partitionTrackParcels(repository.snapshot()).first.contains(real))
+        assertTrue(pickupParcels(repository.snapshot()).contains(real))
         assertEquals(real.parcel.parcelId, repository.widgetParcels.first().single().parcelId)
         assertEquals(1, repository.waitingCount.first())
         assertTrue(repository.markPickedUp(real.parcel.parcelId, UserPickupState.WAITING_PICKUP, real.parcel.pickupRevision))
@@ -452,28 +375,6 @@ class ExpressRepositoryTest {
         assertEquals(1, repository.waitingCount.first())
         repository.clearDemo()
         assertEquals(real.parcel.parcelId, repository.snapshot().single().parcel.parcelId)
-    }
-
-    @Test fun automaticWebSyncRechecksPickupStateAndPreservesLegacyLookupMetadata() = runBlocking {
-        repository.capture(listOf(observation(SourceType.SMS, "source", identified)))
-        val row = repository.snapshot().single().parcel
-        val number = requireNotNull(row.normalizedTrackingNumber)
-        database.parcels().updateParcel(row.copy(lookupState = LookupState.UPDATED, lookupAt = 210L))
-        val remote = ParsedWebNode(250, "time", LogisticsStatus.DELIVERING, "包裹正在派送", "杭州")
-        assertNull(repository.recordManualWebSync(row.parcelId, "SF999942131321", listOf(remote), remote.status, automatic = true))
-        assertEquals(1, repository.recordManualWebSync(row.parcelId, number, listOf(remote), remote.status, automatic = true))
-        assertEquals(0, repository.recordManualWebSync(row.parcelId, number, listOf(remote), remote.status, automatic = true))
-        assertTrue(repository.markPickedUp(row.parcelId, UserPickupState.WAITING_PICKUP, requireNotNull(repository.find(row.parcelId)).pickupRevision))
-        val later = remote.copy(eventAt = 300L)
-        assertNull(repository.recordManualWebSync(row.parcelId, number, listOf(later), later.status, automatic = true))
-        assertEquals(1, repository.recordManualWebSync(row.parcelId, number, listOf(later), later.status))
-        val updated = requireNotNull(repository.find(row.parcelId))
-        assertEquals(UserPickupState.PICKED_UP, updated.userPickupState)
-        assertEquals(LookupState.UPDATED, updated.lookupState)
-        assertEquals(210L, updated.lookupAt)
-        assertTrue(repository.delete(row.parcelId))
-        assertFalse(repository.delete(row.parcelId))
-        assertNull(repository.recordManualWebSync(row.parcelId, number, listOf(remote), remote.status, automatic = true))
     }
 
     @Test fun maskedParcelsWithTheSameVisiblePrefixNeverMerge() = runBlocking {
@@ -586,9 +487,9 @@ class ExpressRepositoryTest {
 
     @Test fun credentialsWithExpandedLabelsAndSplitTokensStayOutOfRoomAndMap() = runBlocking {
         repository = ExpressRepository(database, readPhoneTail4 = { "0051" })
-        val delivery = SmsPickupParser.parse("【顺丰】运单号：SF0000123456789，正在派送，驿站：东门 柜门密码AB1C").single()
+        val delivery = SmsPickupParser.parse("【顺丰】运单号：SF0000123456789，正在派送，驿站：东门 柜门密码AB1C，取件码006231").single()
         assertEquals("SF0000123456789", delivery.trackingNumber)
-        assertEquals(LogisticsStatus.DELIVERING, delivery.status)
+        assertEquals(LogisticsStatus.ARRIVED_STATION, delivery.status)
         assertEquals("东门", delivery.pickupStation)
         val splitCode = SmsPickupParser.parse("驿站：东门 A B 1 C，取件码AB1C").single()
         assertEquals("AB1C", splitCode.pickupCode)
@@ -897,10 +798,10 @@ class ExpressRepositoryTest {
         val first = "取件码 003651，运单号 SF0000123456789"
         val full = "取件码 003651、003652，运单号 SF0000123456789，运单号 JD0000123456789"
         inbox.offer(notice(100, first, publisher = IncomingNotification.ALIPAY, title = "支付宝 · 菜鸟", bigText = full))
-        assertEquals(4, processNotification(inbox, 200)?.second)
+        assertEquals(2, processNotification(inbox, 200)?.second)
         val parcels = repository.snapshot().map { it.parcel }
-        assertEquals(4, parcels.size)
-        assertTrue(parcels.none { it.pickupCode != null && it.normalizedTrackingNumber != null })
+        assertEquals(2, parcels.size)
+        assertTrue(parcels.all { it.pickupCode != null && it.normalizedTrackingNumber == null })
         assertTrue(parcels.none { it.confirmedCarrierCode != null })
     }
 
@@ -913,45 +814,159 @@ class ExpressRepositoryTest {
         inbox.process(requireNotNull(inbox.tryTake()), repository,
             { UserPreferences(enabled = setOf(CaptureSwitch.NOTIFICATIONS)) }, at)
 
-    @Test fun widgetProjectionLimitsRowsAndUsesTheLatestTransitCity() = runBlocking {
-        val transit = CaptureFields(confirmedCarrierCode = "SF", trackingNumber = "SF000123456789",
-            status = LogisticsStatus.DELIVERING, nodeCity = "杭州")
+    @Test fun widgetProjectionOnlyContainsWaitingCodesAndCapsTheRows() = runBlocking {
+        val dao = database.parcels()
+        dao.insertParcel(ParcelEntity("legacy-transit", false, null, "SF", "SF000123456789",
+            null, null, null, 0, LogisticsStatus.IN_TRANSIT, 200, UserPickupState.NOT_APPLICABLE, 200, 1000))
         repository.capture(listOf(
-            observation(SourceType.MANUAL, "pickup-old", pickup, 100),
-            observation(SourceType.MANUAL, "pickup-middle", pickup.copy(pickupCode = "000624"), 200),
-            observation(SourceType.MANUAL, "pickup-new", pickup.copy(pickupCode = "000625"), 300),
-            observation(SourceType.MANUAL, "transit-old", transit.copy(trackingNumber = "SF000123456788"), 100),
-            observation(SourceType.SMS, "transit-new", transit.copy(nodeCity = "上海"), 200),
-            observation(SourceType.TRACKING, "node-same-time", transit, 200),
-            observation(SourceType.SMS, "signed", identified.copy(pickupCode = null, status = LogisticsStatus.SIGNED), 400),
-            observation(SourceType.DEMO, "demo-pickup", pickup, 500)
+            observation(SourceType.MANUAL, "first", pickup, 300),
+            observation(SourceType.MANUAL, "second", pickup.copy(pickupCode = "000624"), 400),
+            observation(SourceType.MANUAL, "third", pickup.copy(pickupCode = "000625"), 500),
+            observation(SourceType.DEMO, "demo", pickup, 600)
         ))
-        val snapshot = repository.widgetParcels.first()
-        assertEquals(3, snapshot.size)
-        val widget = WidgetDataSnapshot.from(snapshot, repository.waitingCount.first())
+        val rows = repository.widgetParcels.first()
+        val widget = WidgetDataSnapshot.from(rows, repository.waitingCount.first())
+        assertEquals(listOf("000625", "000624"), widget.pickups.map { it.pickupCode })
         assertEquals(3, widget.totalWaitingCount)
         assertEquals("还有 1 件 · 共 3 件", widget.overflowLabel(2))
         assertEquals("还有 2 件 · 共 3 件", widget.overflowLabel(1))
         assertNull(widget.overflowLabel(3))
-        assertEquals(listOf("000625", "000624"), snapshot.filter { it.isPickup }.map { it.pickupCode })
-        val active = snapshot.single { !it.isPickup }
-        assertEquals("杭州", active.latestCity)
-        assertEquals(LogisticsStatus.DELIVERING, active.logisticsStatus)
-        assertTrue(repository.markPickedUp(snapshot.first { it.isPickup }.parcelId,
-            UserPickupState.WAITING_PICKUP, snapshot.first { it.isPickup }.pickupRevision))
-        assertEquals(listOf("000624", "000623"),
-            repository.widgetParcels.first().filter { it.isPickup }.map { it.pickupCode })
-
-        val signed = repository.snapshot().single { it.parcel.logisticsStatus == LogisticsStatus.SIGNED }.parcel
-        assertEquals(ParcelFilter.DONE, homeParcelSection(signed))
-        assertEquals(ParcelFilter.PICKUP, homeParcelSection(signed.copy(userPickupState = UserPickupState.WAITING_PICKUP)))
-        assertEquals(ParcelFilter.DONE, homeParcelSection(signed.copy(
-            logisticsStatus = LogisticsStatus.DELIVERING, userPickupState = UserPickupState.ARCHIVED
-        )))
-        assertEquals(ParcelFilter.TRANSIT, homeParcelSection(repository.find(active.parcelId)!!))
+        assertTrue(repository.markPickedUp(rows.first().parcelId, UserPickupState.WAITING_PICKUP, rows.first().pickupRevision))
+        assertEquals(listOf("000624", "000623"), repository.widgetParcels.first().map { it.pickupCode })
+        assertEquals(4, pickupParcels(repository.snapshot()).size)
+        assertNotNull(repository.find("legacy-transit"))
     }
 
-    @Suppress("DEPRECATION")
+    @Test fun customRuleSafelyCompletesOneLegacySmsButRespectsDeletion() = runBlocking {
+        val at = 100L
+        val body = "快件已发出，运单号 SF1490827361542，青禾驿站凭证：060821领取"
+        val old = SmsPickupParser.parsePreviousSms(body, false).single()
+        assertNull(old.pickupCode)
+        val rule = CustomPickupRule(name = "青禾", keyword = "青禾驿站", codePrefix = "凭证：")
+        for (deleted in listOf(false, true)) {
+            val sender = "legacy-$deleted"
+            val id = "legacy-$deleted"
+            if (!deleted) database.parcels().insertParcel(ParcelEntity(
+                id, false, null, null, old.trackingNumber, null, null, null, 0,
+                old.status, at, UserPickupState.NOT_APPLICABLE, at, at
+            ))
+            database.parcels().insertEvent(CaptureEventEntity(
+                sourceType = SourceType.SMS, sourceKey = fingerprintOf("$sender:$at"),
+                contentFingerprint = fingerprintOf(fingerprintOf(body), old.fingerprint()),
+                eventAt = at, receivedAt = at, parcelId = id.takeUnless { deleted }
+            ))
+            val scan = smsObservations(sender, body, at + 20, customRules = listOf(rule),
+                sourceKeyAt = at, receivedAt = at + 20, fromHistory = true)
+            assertEquals("060821", scan.single().fields.pickupCode)
+            val result = repository.captureOutcome(scan)
+            assertEquals(0, result.events)
+            assertEquals(if (deleted) 0 else 1, result.updatedParcels)
+            val broadcast = smsObservations(sender, body, at + 20, customRules = listOf(rule))
+            assertEquals(0, repository.capture(broadcast))
+        }
+        val row = repository.snapshot().single().parcel
+        assertEquals("legacy-false", row.parcelId)
+        assertEquals("060821", row.pickupCode)
+        assertEquals("SF1490827361542", row.normalizedTrackingNumber)
+        assertEquals(120L, row.pickupEvidenceAt)
+        assertEquals(UserPickupState.WAITING_PICKUP, row.userPickupState)
+        assertEquals(1L, row.pickupRevision)
+    }
+
+    @Test fun transitOnlyAcrossCaptureSourcesWritesNeitherParcelNorEvent() = runBlocking {
+        val body = "运单号：SF1490827361542，杭州市正在派送"
+        assertTrue(smsObservations("106", body, 100L).isEmpty())
+        assertTrue(SmsPickupParser.parseUserImport(body).isEmpty())
+        assertTrue(SmsPickupParser.parseAutomaticImport(body).isEmpty())
+        val app = ScreenTextLogisticsExtractor.PINDUODUO
+        val screen = ScreenNode("物流详情", listOf(ScreenNode(body)))
+        assertTrue(ScreenTextLogisticsExtractor.extract(app, screen).isEmpty())
+        val inbox = NotificationInbox()
+        inbox.backfill(arrayOf(notice(100, body)))
+        assertNull(processNotification(inbox, 200))
+        assertNull(processNotification(inbox, 200))
+        val fields = CaptureFields(trackingNumber = "SF1490827361542", status = LogisticsStatus.DELIVERING)
+        assertEquals(0, repository.capture(SourceType.entries.map { observation(it, "transit", fields) }))
+        assertEquals(0, database.parcels().eventCount())
+        assertTrue(repository.snapshot().isEmpty())
+    }
+
+    @Test fun multiCodeLegacyNotificationReconnectPreservesPickedUpAndDeletedParcels() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val store = NotificationSessionStore(app)
+        val active = notice(100, "杭州市驿站待取件，取件码 003651、003652，运单号 SF1490827361542")
+        val incoming = NotificationInbox().let { inbox ->
+            inbox.offer(active)
+            inbox.tryTake() as IncomingNotification
+        }
+        val instances = NotificationInstances(store)
+        val key = instances.previewKey(incoming.identity)
+        assertTrue(instances.post(incoming.identity, key))
+        val first = pickup.copy(pickupCode = "003651", pickupStation = null, nodeCity = "杭州",
+            sourceAppPackage = incoming.packageName)
+        val deleted = first.copy(pickupCode = "003652")
+        val version = incoming.contentVersion()
+        // Reproduce main's split events with the city in their opaque fingerprints.
+        repository.capture(listOf(first, deleted).map {
+            Observation(SourceType.NOTIFICATION, key, it, 100, 100, fingerprintOf(version, it.fingerprint()))
+        })
+        val rows = repository.snapshot().associateBy { it.parcel.pickupCode }
+        val picked = rows.getValue(first.pickupCode).parcel
+        assertTrue(repository.markPickedUp(picked.parcelId, picked.userPickupState, picked.pickupRevision))
+        assertTrue(repository.delete(rows.getValue(deleted.pickupCode).parcel.parcelId))
+        repeat(2) {
+            val inbox = NotificationInbox(instances = NotificationInstances(store))
+            inbox.backfill(arrayOf(active))
+            assertNull(processNotification(inbox, 200))
+            assertEquals(key to 0, processNotification(inbox, 200))
+        }
+        val saved = repository.snapshot().single().parcel
+        assertEquals(picked.parcelId, saved.parcelId)
+        assertEquals(UserPickupState.PICKED_UP, saved.userPickupState)
+        assertEquals(picked.pickupRevision + 1, saved.pickupRevision)
+        assertEquals(2, database.parcels().eventCount())
+    }
+
+    @Test fun independentNoticeFieldsKeepUnambiguousCodeAndWaybillPairs() = runBlocking {
+        val inbox = NotificationInbox()
+        inbox.offer(notice(100, "包裹待取件", lines = listOf(
+            "取件码 003651，运单号 SF1490827361542",
+            "取件码 003652，运单号 YT0000001234567"
+        )))
+        assertEquals(2, processNotification(inbox, 101)?.second)
+        assertEquals(mapOf("003651" to "SF1490827361542", "003652" to "YT0000001234567"),
+            repository.snapshot().associate { it.parcel.pickupCode to it.parcel.normalizedTrackingNumber })
+    }
+
+    @Test fun sameCodeInTwoIndependentNoticeLinesKeepsBothStations() = runBlocking {
+        val inbox = NotificationInbox()
+        inbox.offer(notice(100, "取件码 003651", lines = listOf(
+            "驿站：东门驿站，取件码 003651",
+            "驿站：西门驿站，取件码 003651"
+        )))
+        assertEquals(2, processNotification(inbox, 101)?.second)
+        val rows = repository.snapshot()
+        assertEquals(setOf("东门驿站", "西门驿站"), rows.map { it.parcel.pickupStation }.toSet())
+        assertTrue(rows.all { sameWaitingCode(rows, it.parcel) })
+    }
+
+    @Test fun noWaybillAccessibilityRefreshKeepsTwoCardsAndShowsSameCodeCollision() = runBlocking {
+        val app = ScreenTextLogisticsExtractor.TAOBAO
+        fun card(station: String, shelf: String) = ScreenNode("待取件", listOf(
+            ScreenNode("取件码 001234"), ScreenNode(station), ScreenNode("货架：$shelf")
+        ), isCollectionItem = true)
+        fun page(shelf: String) = ScreenNode("待收货",
+            listOf(card("东门驿站", shelf), card("西门驿站", "B2")), isCollection = true)
+        val observations = ScreenTextLogisticsExtractor.observations(app, page("A1"), false, 100)
+        assertEquals(2, repository.captureOutcome(observations).insertedParcels)
+        val updated = ScreenTextLogisticsExtractor.observations(app, page("A2"), false, 200)
+        assertEquals(0, repository.captureOutcome(updated).insertedParcels)
+        val rows = repository.snapshot()
+        assertEquals(2, rows.size)
+        assertTrue(rows.all { sameWaitingCode(rows, it.parcel) })
+        assertEquals(2, database.parcels().eventCount())
+    }
+
     private fun notice(
         time: Long, text: String, id: Int = 1, publisher: String = "com.cainiao.wireless",
         title: String? = null, bigText: String? = null, lines: List<String> = emptyList(),

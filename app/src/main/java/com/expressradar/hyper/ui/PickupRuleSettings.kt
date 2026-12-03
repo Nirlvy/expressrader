@@ -189,7 +189,7 @@ private fun PickupDiagnosticDialog(rules: List<CustomPickupRule>, dismiss: () ->
                     else "命中自定义规则 · " + result.customRuleNames.joinToString("、"))
                     result.entries(session.reveal).forEach { entry ->
                         val details = listOfNotNull(entry.pickupCode?.let { "取件码 $it" },
-                            entry.trackingNumber?.let { "运单号 $it" }, entry.station)
+                            entry.station)
                         SmallText(details.joinToString(" · "))
                     }
                     if (result.reason == null) HyperPill(if (session.reveal) "遮盖敏感字段" else "临时显示明文") {

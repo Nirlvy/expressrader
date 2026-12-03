@@ -7,8 +7,6 @@ import com.expressradar.hyper.capture.CarrierDetector
 import com.expressradar.hyper.capture.StationSanitizer
 import com.expressradar.hyper.capture.fingerprintOf
 import com.expressradar.hyper.data.local.*
-import com.expressradar.hyper.tracking.ParsedWebNode
-import com.expressradar.hyper.tracking.ParsedWebParcel
 import java.util.UUID
 
 data class Observation(
@@ -19,7 +17,8 @@ data class Observation(
     val receivedAt: Long = System.currentTimeMillis(),
     val contentFingerprint: String = fields.fingerprint(),
     val legacySmsFingerprints: List<String> = emptyList(),
-    val smsInboxSourceKey: String? = null
+    val smsInboxSourceKey: String? = null,
+    val legacyNotificationFingerprints: (() -> Sequence<String>)? = null
 )
 
 data class CaptureOutcome(
@@ -55,8 +54,6 @@ internal fun uniqueActiveWaybill(
 ): ParcelEntity? = parcels.filter {
     !it.isDemo && it.normalizedTrackingNumber == number && !isParcelProcessed(it)
 }.singleOrNull()?.takeIf { matchesParcelIdentity(it, number, carrier) }
-
-data class WebImportOutcome(val parcelId: String, val addedNodes: Int)
 
 object ParcelUpdates {
     fun visibleChange(old: ParcelEntity, new: ParcelEntity): Boolean =
@@ -134,12 +131,13 @@ class ExpressRepository(
     suspend fun captureOutcome(
         observations: List<Observation>, beforeWrite: suspend () -> Boolean = { true }
     ): CaptureOutcome {
-        if (observations.isEmpty()) return CaptureOutcome()
+        val pickups = observations.filter { it.fields.pickupCode != null && it.sourceType != SourceType.TRACKING }
+        if (pickups.isEmpty()) return CaptureOutcome()
         val phoneTail4 = readPhoneTail4()
         val outcome = database.withTransaction {
             if (!beforeWrite()) return@withTransaction CaptureOutcome()
             // Resolve replays before this batch writes any of a multi-code SMS's events.
-            val smsGroups = observations.filter { it.sourceType == SourceType.SMS && it.legacySmsFingerprints.isNotEmpty() }
+            val smsGroups = pickups.filter { it.sourceType == SourceType.SMS && it.legacySmsFingerprints.isNotEmpty() }
                 .groupBy { it.sourceKey to it.smsInboxSourceKey }
             val fingerprints = smsGroups.mapValues { (_, group) ->
                 group.flatMap { it.legacySmsFingerprints + it.contentFingerprint }.distinct()
@@ -148,12 +146,13 @@ class ExpressRepository(
                 listOfNotNull(sourceKey, inboxKey).distinct().map { fingerprintOf(it) }
             }
             val replays = fingerprints.mapValues { (identity, values) -> dao.smsEvents(keys.getValue(identity), values) }
-            val results = observations.map { observation ->
+            val results = pickups.map { observation ->
                 val prior = if (observation.sourceType == SourceType.SMS) {
                     replays[observation.sourceKey to observation.smsInboxSourceKey].orEmpty()
                 } else emptyList()
                 if (prior.isEmpty()) insertObservation(observation, phoneTail4)
-                else supplementReplayedSms(observation, prior, phoneTail4)
+                else supplementReplayedSms(observation, prior, phoneTail4,
+                    smsGroups[observation.sourceKey to observation.smsInboxSourceKey]?.size == 1)
             }
             for ((identity, sourceKeys) in keys) {
                 if (sourceKeys.size == 1) continue
@@ -184,22 +183,33 @@ class ExpressRepository(
     }
 
     private suspend fun supplementReplayedSms(
-        observation: Observation, prior: List<CaptureEventEntity>, phoneTail4: String
+        observation: Observation, prior: List<CaptureEventEntity>, phoneTail4: String, singleCode: Boolean
     ): ObservationResult {
         val fields = observation.fields
         val carrier = Carrier.fromCode(fields.confirmedCarrierCode)?.name
         val candidates = prior.mapNotNull { it.parcelId }.distinct().mapNotNull { dao.find(it) }
+        val number = CarrierDetector.normalizeNumber(fields.trackingNumber)
         val parcel = candidates.singleOrNull {
             it.pickupCode == fields.pickupCode && matchesParcelIdentity(it, fields.trackingNumber, carrier, verifiedSource = true)
+        } ?: run {
+            // The whole-message key can identify a legacy waybill even if the current
+            // parser kept the custom code and waybill as separate candidates.
+            val legacy = candidates.singleOrNull()?.takeIf {
+                singleCode && prior.none { event -> event.parcelId == null } &&
+                    it.pickupCode == null && it.userPickupState == UserPickupState.NOT_APPLICABLE &&
+                    it.normalizedTrackingNumber != null &&
+                    matchesParcelIdentity(it, number, carrier, verifiedSource = true)
+            } ?: return ObservationResult(null, ParcelChange.EXISTING, false)
+            val merged = ParcelUpdates.merge(legacy, fields, observation.eventAt, observation.receivedAt, phoneTail4)
+            dao.updateParcel(merged)
+            return ObservationResult(legacy.parcelId, ParcelChange.UPDATED, false)
         }
-            ?: return ObservationResult(null, ParcelChange.EXISTING, false)
         val station = parcel.pickupStation ?: StationSanitizer.clean(fields.pickupStation, fields.pickupCode, phoneTail4)
         val evidenceAt = parcel.pickupEvidenceAt
         val correctTime = observation.smsInboxSourceKey != null &&
             parcel.userPickupState == UserPickupState.WAITING_PICKUP && evidenceAt != observation.eventAt &&
             prior.any { it.parcelId == parcel.parcelId && it.eventAt == evidenceAt } &&
             !dao.hasOtherPickupEvidence(parcel.parcelId, evidenceAt, prior.map { it.id })
-        val number = CarrierDetector.normalizeNumber(fields.trackingNumber)
         val canFillNumber = parcel.normalizedTrackingNumber == null && number != null &&
             dao.findByTrackingNumber(parcel.isDemo, number).isEmpty()
         if (station != parcel.pickupStation || correctTime || canFillNumber) {
@@ -226,6 +236,15 @@ class ExpressRepository(
             pickupStation = StationSanitizer.clean(observation.fields.pickupStation, observation.fields.pickupCode, phoneTail4)
         )
         val key = fingerprintOf(observation.sourceKey)
+        val legacy = observation.legacyNotificationFingerprints?.let { fingerprints ->
+            val events = dao.sourceEvents(observation.sourceType, key)
+            val exact = events.firstOrNull { it.contentFingerprint == observation.contentFingerprint }
+            val old = events.filterNot { it.contentFingerprint.startsWith("pickup:") }.associateBy { it.contentFingerprint }
+            exact ?: if (old.isEmpty()) null else fingerprints().firstNotNullOfOrNull { old[it] }
+        }
+        if (legacy != null) {
+            return supplementDuplicate(legacy, fields, observation.receivedAt)
+        }
         val eventId = dao.insertEvent(CaptureEventEntity(
             sourceType = observation.sourceType, sourceKey = key,
             contentFingerprint = observation.contentFingerprint,
@@ -233,15 +252,7 @@ class ExpressRepository(
         ))
         if (eventId == -1L) {
             val event = dao.event(observation.sourceType, key, observation.contentFingerprint)
-            val parcel = event?.parcelId?.let { dao.find(it) }
-            if (parcel != null) {
-                val filled = ParcelUpdates.fillMissing(parcel, fields.copy(confirmedCarrierCode = null, trackingNumber = null))
-                if (filled != parcel) {
-                    dao.updateParcel(filled.copy(updatedAt = maxOf(parcel.updatedAt, observation.receivedAt)))
-                    return ObservationResult(parcel.parcelId, ParcelChange.UPDATED, false)
-                }
-            }
-            return ObservationResult(parcel?.parcelId, ParcelChange.EXISTING, false)
+            return supplementDuplicate(event, fields, observation.receivedAt)
         }
 
         val carrier = fields.confirmedCarrierCode
@@ -252,7 +263,6 @@ class ExpressRepository(
             exact != null || number == null -> exact
             observation.sourceType in userImportSources && byNumber.any { !isParcelProcessed(it) } ->
                 uniqueActiveWaybill(byNumber, number, carrier)
-            observation.sourceType in userImportSources && fields.pickupCode == null -> null
             else -> byNumber.singleOrNull()?.takeIf { matchesParcelIdentity(it, number, carrier) }
         }
         val verifiedSourceMatches = if (exact != null) emptyList() else when (observation.sourceType) {
@@ -271,10 +281,12 @@ class ExpressRepository(
             }
             SourceType.ACCESSIBILITY -> {
                 val app = fields.sourceAppPackage
-                val keys = listOfNotNull(key, app?.let { fingerprintOf("$it:$carrier:$number") },
-                    app?.let { fingerprintOf("$it:null:$number") }).distinct()
+                val keys = if (app == null || number == null) listOf(key) else {
+                    listOf(key, fingerprintOf("$app:$carrier:$number"), fingerprintOf("$app:null:$number")).distinct()
+                }
                 dao.parcelsBySource(observation.sourceType, keys, demo).filter {
-                    matchesParcelIdentity(it, number, carrier) && compatible(it.sourceAppPackage, app)
+                    matchesParcelIdentity(it, number, carrier, verifiedSource = number == null) &&
+                        compatible(it.sourceAppPackage, app)
                 }
             }
             else -> emptyList()
@@ -298,8 +310,7 @@ class ExpressRepository(
             val description = fields.nodeDescription ?: fields.status.label
             newVisibleNode = dao.insertNode(TrackingNodeEntity(
                 parcelId = merged.parcelId,
-                fingerprint = fingerprintOf(fields.status.name, description, fields.nodeCity,
-                    observation.eventAt.takeIf { observation.sourceType == SourceType.TRACKING }?.toString()),
+                fingerprint = fingerprintOf(fields.status.name, description, fields.nodeCity, null),
                 eventAt = observation.eventAt, status = fields.status, description = description, city = fields.nodeCity
             )) != -1L
         }
@@ -309,6 +320,20 @@ class ExpressRepository(
             else -> ParcelChange.EXISTING
         }
         return ObservationResult(merged.parcelId, change, true)
+    }
+
+    private suspend fun supplementDuplicate(
+        event: CaptureEventEntity?, fields: CaptureFields, receivedAt: Long
+    ): ObservationResult {
+        val parcel = event?.parcelId?.let { dao.find(it) }
+        if (parcel != null) {
+            val filled = ParcelUpdates.fillMissing(parcel, fields.copy(confirmedCarrierCode = null, trackingNumber = null))
+            if (filled != parcel) {
+                dao.updateParcel(filled.copy(updatedAt = maxOf(parcel.updatedAt, receivedAt)))
+                return ObservationResult(parcel.parcelId, ParcelChange.UPDATED, false)
+            }
+        }
+        return ObservationResult(parcel?.parcelId, ParcelChange.EXISTING, false)
     }
 
     suspend fun deduplicateExistingWaitingParcels(): Int {
@@ -363,12 +388,6 @@ class ExpressRepository(
         return removed
     }
 
-    suspend fun updateCarrier(parcelId: String, number: String, carrier: Carrier?): Boolean {
-        val changed = dao.updateCarrier(parcelId, number, carrier?.name, System.currentTimeMillis()) > 0
-        if (changed) onChanged()
-        return changed
-    }
-
     suspend fun markPickedUp(parcelId: String, expected: UserPickupState, expectedRevision: Long): Boolean {
         if (expected != UserPickupState.WAITING_PICKUP) return false
         val changed = dao.markPickedUp(parcelId, expected, expectedRevision, System.currentTimeMillis()) > 0
@@ -420,77 +439,5 @@ class ExpressRepository(
             dao.deleteDemoParcels()
         }
         if (changed > 0) onChanged()
-    }
-
-    internal suspend fun importWebParcel(
-        preview: ParsedWebParcel, sessionCurrent: suspend () -> Boolean
-    ): WebImportOutcome? {
-        val number = preview.number
-        if (CarrierDetector.normalizeNumber(number) != number || preview.nodes.isEmpty()) return null
-        val result = database.withTransaction {
-            val carrier = preview.carrier?.name
-            val candidates = dao.findByTrackingNumber(false, number)
-            val existing = candidates.singleOrNull { carrier != null && it.confirmedCarrierCode == carrier }
-                ?: candidates.singleOrNull()?.takeIf { matchesParcelIdentity(it, number, carrier) }
-            if (existing == null && candidates.any { compatible(it.confirmedCarrierCode, carrier) }) {
-                return@withTransaction null
-            }
-            if (!sessionCurrent()) return@withTransaction null
-            val now = System.currentTimeMillis()
-            val parcel = existing?.copy(confirmedCarrierCode = existing.confirmedCarrierCode ?: carrier)
-                ?: ParcelEntity(UUID.randomUUID().toString(), false, null, carrier, number,
-                    null, null, null, 0, LogisticsStatus.UNKNOWN, 0, UserPickupState.NOT_APPLICABLE, now, now)
-            if (existing == null) dao.insertParcel(parcel)
-            else if (parcel != existing) dao.updateParcel(parcel.copy(updatedAt = now))
-            val (count, updated) = saveTrackingNodes(parcel, preview.nodes, preview.nodes.last().status)
-            WebImportOutcome(parcel.parcelId, count) to (existing != parcel || count > 0 || updated)
-        } ?: return null
-        if (result.second) onChanged()
-        return result.first
-    }
-
-    suspend fun recordManualWebSync(
-        parcelId: String, expectedTrackingNumber: String, nodes: List<ParsedWebNode>, latestStatus: LogisticsStatus,
-        automatic: Boolean = false, beforeWrite: suspend () -> Boolean = { true }
-    ): Int? {
-        val (count, updated) = database.withTransaction {
-            val parcel = dao.find(parcelId) ?: return@withTransaction null
-            if (parcel.normalizedTrackingNumber != expectedTrackingNumber || expectedTrackingNumber.isBlank()) {
-                return@withTransaction null
-            }
-            if (automatic && (parcel.isDemo || parcel.userPickupState in
-                    setOf(UserPickupState.PICKED_UP, UserPickupState.ARCHIVED))) return@withTransaction null
-            if (!beforeWrite()) return@withTransaction null
-            saveTrackingNodes(parcel, nodes, latestStatus)
-        } ?: return null
-        if (count > 0 || updated) onChanged()
-        return count
-    }
-
-    private suspend fun saveTrackingNodes(
-        parcel: ParcelEntity, nodes: List<ParsedWebNode>, latestStatus: LogisticsStatus
-    ): Pair<Int, Boolean> {
-        val latestAt = nodes.maxOfOrNull { it.eventAt } ?: return 0 to false
-        val count = nodes.count { node ->
-            !dao.hasTrackingNode(parcel.parcelId, node.eventAt, node.status) &&
-                dao.insertNode(TrackingNodeEntity(
-                    parcelId = parcel.parcelId,
-                    fingerprint = fingerprintOf(node.eventAt.toString(), node.status.name),
-                    eventAt = node.eventAt, status = node.status, description = node.description, city = node.city
-                )) != -1L
-        }
-        val updated = latestStatus != LogisticsStatus.UNKNOWN &&
-            nodes.any { it.eventAt == latestAt && it.status == latestStatus } &&
-            (parcel.logisticsStatus == LogisticsStatus.UNKNOWN || latestAt >= parcel.logisticsAt) &&
-            !(parcel.logisticsStatus == LogisticsStatus.SIGNED && latestStatus.progress in 1..4) &&
-            (parcel.logisticsStatus != latestStatus || parcel.logisticsAt != latestAt)
-        if (updated || count > 0) {
-            dao.updateParcel(parcel.copy(
-                logisticsStatus = if (updated) latestStatus else parcel.logisticsStatus,
-                logisticsAt = if (updated) latestAt else parcel.logisticsAt,
-                updatedAt = System.currentTimeMillis()
-            ))
-        }
-        return count to updated
     }
 }

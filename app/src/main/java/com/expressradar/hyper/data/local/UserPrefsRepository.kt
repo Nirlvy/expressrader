@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.expressradar.hyper.capture.CustomPickupRule
 import com.expressradar.hyper.capture.CustomPickupRuleCodec
-import com.expressradar.hyper.tracking.WebAccount
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -27,29 +26,11 @@ enum class CaptureSwitch(val key: String) {
 data class UserPreferences(
     val enabled: Set<CaptureSwitch> = setOf(CaptureSwitch.POST_NOTICES),
     val phoneLastFour: String = "",
-    val cainiaoCookieSaved: Boolean = false,
-    val cainiaoNeedsVerification: Boolean = false,
-    val cookieSessionVersion: Long = 0,
     val customRules: List<CustomPickupRule> = emptyList(),
-    val smsHistoryDays: Int = DEFAULT_SMS_HISTORY_DAYS,
-    val cainiaoAccountGeneration: Long = 0L
+    val smsHistoryDays: Int = DEFAULT_SMS_HISTORY_DAYS
 ) {
     fun enabled(switch: CaptureSwitch) = switch in enabled
 
-    internal fun webAccount(account: WebAccount): WebAccountPreferences = when (account) {
-        WebAccount.CAINIAO -> WebAccountPreferences(cainiaoCookieSaved, cainiaoNeedsVerification, cainiaoAccountGeneration)
-    }
-}
-
-internal data class WebAccountPreferences(val saved: Boolean, val needsVerification: Boolean, val generation: Long) {
-    val isVerified: Boolean get() = saved && !needsVerification
-}
-
-private class WebAccountKeys(account: WebAccount) {
-    private val prefix = account.name.lowercase()
-    val saved = booleanPreferencesKey("${prefix}_cookie_saved")
-    val needsVerification = booleanPreferencesKey("${prefix}_cookie_needs_verification")
-    val generation = longPreferencesKey("${prefix}_account_generation")
 }
 
 class UserPrefsRepository internal constructor(private val store: DataStore<Preferences>) {
@@ -59,26 +40,15 @@ class UserPrefsRepository internal constructor(private val store: DataStore<Pref
     suspend fun current() = flow.first()
 
     private fun read(prefs: Preferences): UserPreferences {
-        val cainiao = readWebAccount(prefs, WebAccount.CAINIAO)
         return UserPreferences(
             enabled = CaptureSwitch.entries.filter {
                 prefs[booleanPreferencesKey(it.key)] ?: (it == CaptureSwitch.POST_NOTICES)
             }.toSet(),
             phoneLastFour = prefs[PHONE].orEmpty(),
-            cainiaoCookieSaved = cainiao.saved,
-            cainiaoNeedsVerification = cainiao.needsVerification,
-            cookieSessionVersion = prefs[SESSION] ?: 0L,
             customRules = CustomPickupRuleCodec.decode(prefs[CUSTOM_PICKUP_RULES]),
             smsHistoryDays = prefs[SMS_HISTORY_DAYS]?.takeIf(SMS_HISTORY_DAY_OPTIONS::contains)
-                ?: DEFAULT_SMS_HISTORY_DAYS,
-            cainiaoAccountGeneration = cainiao.generation
+                ?: DEFAULT_SMS_HISTORY_DAYS
         )
-    }
-
-    private fun readWebAccount(prefs: Preferences, account: WebAccount): WebAccountPreferences {
-        val keys = WEB_ACCOUNTS.getValue(account)
-        return WebAccountPreferences(prefs[keys.saved] ?: false, prefs[keys.needsVerification] ?: false,
-            prefs[keys.generation] ?: 0L)
     }
 
     suspend fun editCustomRules(change: (List<CustomPickupRule>) -> List<CustomPickupRule>) {
@@ -137,40 +107,11 @@ class UserPrefsRepository internal constructor(private val store: DataStore<Pref
         store.edit { it[done] = true }
     }
 
-    internal suspend fun setWebAccountSaved(
-        account: WebAccount, expectedSessionVersion: Long, expectedAccountGen: Long
-    ): Boolean {
-        val keys = WEB_ACCOUNTS.getValue(account)
-        var confirmed = false
+    internal suspend fun completePickupOnlyUpgrade() {
         store.edit { prefs ->
-            if ((prefs[SESSION] ?: 0L) != expectedSessionVersion ||
-                (prefs[keys.generation] ?: 0L) != expectedAccountGen) return@edit
-            prefs[keys.saved] = true
-            prefs.remove(keys.needsVerification)
-            confirmed = true
-        }
-        return confirmed
-    }
-
-    internal suspend fun markWebAccountLoggedOut(account: WebAccount, sessionVersion: Long, accountGen: Long): Long? {
-        val keys = WEB_ACCOUNTS.getValue(account)
-        var updatedGeneration: Long? = null
-        store.edit { prefs ->
-            if ((prefs[SESSION] ?: 0L) != sessionVersion || (prefs[keys.generation] ?: 0L) != accountGen) return@edit
-            prefs[keys.needsVerification] = true
-            prefs[keys.generation] = accountGen + 1
-            updatedGeneration = accountGen + 1
-        }
-        return updatedGeneration
-    }
-
-    suspend fun clearWebAccounts() {
-        store.edit { prefs ->
-            prefs[SESSION] = (prefs[SESSION] ?: 0L) + 1
-            WEB_ACCOUNTS.values.forEach { keys ->
-                prefs.remove(keys.saved)
-                prefs.remove(keys.needsVerification)
-            }
+            prefs.asMap().keys.filter {
+                it.name in retiredPickupOnlyKeys || it.name.startsWith("cookie_parcel.")
+            }.forEach { prefs.remove(it) }
         }
     }
 
@@ -185,8 +126,10 @@ class UserPrefsRepository internal constructor(private val store: DataStore<Pref
             "cookie_retry_at", "cookie_quota_hour", "cookie_quota_count"
         )
         val PHONE = stringPreferencesKey("phone_last_four")
-        val WEB_ACCOUNTS = WebAccount.entries.associateWith(::WebAccountKeys)
-        val SESSION = longPreferencesKey("cookie_session_version")
+        val retiredPickupOnlyKeys = retiredV8AccountKeys + retiredTrackingKeys + setOf(
+            "cainiao_cookie_saved", "cainiao_cookie_needs_verification",
+            "cainiao_account_generation", "cookie_session_version"
+        )
     }
 }
 

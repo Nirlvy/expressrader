@@ -75,7 +75,7 @@
         android:layout_marginTop="12dp"
         android:maxLines="1"
         android:ellipsize="end"
-        android:text="@string/widget_preview_transit"
+        android:text="@string/widget_preview_total"
         android:textSize="13sp"
         android:textColor="#245FAF"
         android:textStyle="bold" />
